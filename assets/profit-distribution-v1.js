@@ -144,7 +144,8 @@ async function confirmPayout(){
   const {error}=await sb.from('ecohub_kv').upsert([{key:'profit_payout:'+id,value:payout},{key:'cashledger:'+ledgerId,value:ledger}],{onConflict:'key'});b.disabled=false;b.textContent='Confirm Distribution';if(error)return alert('Payment was not recorded: '+error.message);closePayout();await load();alert((isVehicle?'Vehicle payable repayment':isLancePayable?'Lance payable repayment':'Distribution')+' recorded and deducted from '+account+'.');
 }
 async function verifyInternal(session){if(!session?.user?.id)return false;const {data,error}=await sb.from('ecohub_internal_users').select('user_id').eq('user_id',session.user.id).maybeSingle();if(error)throw error;return !!data}
-async function load(){try{
+let refreshingReport=false,reportRefreshTimer;
+async function load(){if(refreshingReport)return;refreshingReport=true;try{
   $('status').textContent='Refreshing completed transactions, expenses, payouts and Finance accounts…';
   const [q,e,p,s,li,vi,os]=await Promise.all([
     sb.from('ecohub_kv').select('key,value').like('key','quotation:%'),
@@ -159,9 +160,21 @@ async function load(){try{
   ownerSalary=(os.data||[]).map(x=>x.value).filter(Boolean);
   quotes=(q.data||[]).map(x=>x.value).filter(Boolean);expenses=(e.data||[]).map(x=>x.value).filter(Boolean);payouts=(p.data||[]).map(x=>x.value).filter(Boolean);settings=s.data?.value||{};liability={...DEFAULT_LANCE_LIABILITY,...(li.data?.value||{})};vehicleLiability={...DEFAULT_VEHICLE_LIABILITY,...(vi.data?.value||{})};
   months();render();$('status').textContent='Updated '+new Date().toLocaleString('en-PH')+' · '+quotes.filter(completed).length+' completed transactions · '+expenses.filter(x=>n(x.amount)>0).length+' company expenses'+' · Lance payable '+money(liabilityRemaining())
-}catch(e){console.error(e);$('status').textContent='Could not load distribution data: '+(e.message||e)}}
+}catch(e){console.error(e);$('status').textContent='Could not load distribution data: '+(e.message||e)}finally{refreshingReport=false;}}
 function exportCsv(){const d=current||periodData(),data=[['TYPE','DATE','REFERENCE','CLIENT / DESCRIPTION','SALESPERSON / CATEGORY','NET SALES','COGS','GROSS PROFIT','LINKED EXPENSE','ADJUSTED PROFIT','XANDER 25%','AFTER XANDER'],...d.models.map(x=>['TRANSACTION',completedDate(x.q),x.q.number||'',client(x.q),salesperson(x.q),x.t.net,x.t.cogs,x.t.profit,x.allocatedExpense,x.adjusted,x.commission,x.afterXander]),...d.expenses.map(x=>['EXPENSE',expenseDate(x),relatedQuoteLabel(x),x.description||x.payee||'',(x.category||'')+' · '+(expenseScope(x)==='transaction_related'?'Related':'General Company'),0,0,0,x.amount,0,0,0])],csv=data.map(row=>row.map(v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"').join(',')).join('\n'),blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=globalThis.URL.createObjectURL(blob);a.download='EcoHub-Profit-Distribution-'+selectedMonth+'.csv';a.click();setTimeout(()=>globalThis.URL.revokeObjectURL(a.href),500)}
 async function bootstrap(){try{const {data:{session}}=await sb.auth.getSession();if(!session){show('auth');return}if(!await verifyInternal(session)){show('denied');return}show('app');await load()}catch(e){console.error(e);show('auth');$('authMsg').textContent=e.message||String(e)}}
 $('login').onclick=async()=>{const b=$('login');b.disabled=true;$('authMsg').textContent='Signing in…';const {error}=await sb.auth.signInWithPassword({email:$('email').value.trim(),password:$('pass').value});b.disabled=false;$('authMsg').textContent=error?error.message:'';if(!error)await bootstrap()};
-$('logout').onclick=$('switchAccount').onclick=async()=>{await sb.auth.signOut();location.reload()};$('back').onclick=()=>location.href='./';$('refresh').onclick=load;$('month').onchange=e=>{selectedMonth=e.target.value;render()};$('search').oninput=render;$('csv').onclick=exportCsv;$('payoutRows').onclick=e=>{const b=e.target.closest('[data-pay]');if(b)openPayout(b.dataset.pay)};$('payoutCancel').onclick=closePayout;$('payoutConfirm').onclick=confirmPayout;$('payoutModal').onclick=e=>{if(e.target===$('payoutModal'))closePayout()};bootstrap();
+$('logout').onclick=$('switchAccount').onclick=async()=>{await sb.auth.signOut();location.reload()};$('back').onclick=()=>location.href='./';$('refresh').onclick=load;$('month').onchange=e=>{selectedMonth=e.target.value;render()};$('search').oninput=render;$('csv').onclick=exportCsv;$('payoutRows').onclick=e=>{const b=e.target.closest('[data-pay]');if(b)openPayout(b.dataset.pay)};$('payoutCancel').onclick=closePayout;$('payoutConfirm').onclick=confirmPayout;$('payoutModal').onclick=e=>{if(e.target===$('payoutModal'))closePayout()};
+function queueReportRefresh(){
+  clearTimeout(reportRefreshTimer);
+  reportRefreshTimer=setTimeout(()=>{
+    if(document.visibilityState!=='visible'||$('app').classList.contains('hidden'))return;
+    const payout=document.getElementById('payoutModal');
+    if(payout&&!payout.classList.contains('hidden'))return;
+    load();
+  },350);
+}
+window.addEventListener('focus',queueReportRefresh);
+document.addEventListener('visibilitychange',queueReportRefresh);
+bootstrap();
 })();
