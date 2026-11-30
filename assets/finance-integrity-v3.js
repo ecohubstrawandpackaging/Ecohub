@@ -205,6 +205,47 @@ function boot(){
 
   const baseFinance=E.renderFinance;
   E.renderFinance=function(container){const result=baseFinance(container);decorateFinance(container);return result;};
+
+  // Refresh source records whenever Finance is opened or revisited.
+  const renderFinanceWithIntegrity=E.renderFinance;
+  let refreshingFinance=false;
+  E.renderFinance=async function(container){
+    if(refreshingFinance)return;
+    refreshingFinance=true;
+    const marker=document.createElement('div');
+    marker.className='card';
+    marker.textContent='Refreshing Finance…';
+    container.replaceChildren(marker);
+    let refreshError=false;
+    try{
+      const [qkeys,lkeys]=await Promise.all([E.storageListKeys('quotation:'),E.storageListKeys('cashledger:')]);
+      if((!qkeys.length&&S.quotations.length)||(!lkeys.length&&S.cashLedger.length))throw Error('Source records unavailable');
+      const [quotes,ledger]=await Promise.all([
+        Promise.all(qkeys.map(key=>E.storageGet(key))),
+        Promise.all(lkeys.map(key=>E.storageGet(key)))
+      ]);
+      if(quotes.some(row=>!row)||ledger.some(row=>!row))throw Error('Incomplete source records');
+      S.quotations=quotes;
+      S.cashLedger=ledger;
+    }catch(error){refreshError=true;console.error('Finance refresh failed',error);}
+    finally{refreshingFinance=false;}
+    if(!marker.isConnected)return;
+    renderFinanceWithIntegrity(container);
+    if(refreshError)E.toast('Finance could not refresh. Check your connection and reopen Finance.');
+  };
+  let financeRefreshTimer;
+  function queueFinanceRefresh(){
+    clearTimeout(financeRefreshTimer);
+    financeRefreshTimer=setTimeout(()=>{
+      const container=document.getElementById('main-content');
+      if(document.visibilityState==='visible'&&container?.querySelector('h2')?.textContent.trim()==='Finance Dashboard'){
+        E.renderFinance(container);
+      }
+    },350);
+  }
+  window.addEventListener('focus',queueFinanceRefresh);
+  document.addEventListener('visibilitychange',queueFinanceRefresh);
+
   E.renderExpenses=renderExpensesV3;
   setTimeout(liveReconcileMigratedPayments,1800);
   console.log('Finance integrity, duplicate-write protection, and monthly Expenses v3 installed');
