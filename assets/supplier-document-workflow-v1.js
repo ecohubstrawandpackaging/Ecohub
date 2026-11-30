@@ -11,7 +11,7 @@ async function save(key,value){if(!await E.storageSet(key,value))throw Error('Sa
 async function list(prefix){const keys=await E.storageListKeys(prefix),out=[];for(let i=0;i<keys.length;i+=25)out.push(...await Promise.all(keys.slice(i,i+25).map(k=>E.storageGet(k))));return out.filter(Boolean);}
 async function payable(r){
  const key='payable:'+r.payableId,old=await E.storageGet(key);
- const live=r.production&&!r.removed&&!r.cancelled&&!r.needsQuantityReview&&(!r.historicalAtReset||r.reactivated);
+ const live=!E.state.settings.supplierDocumentsOnly&&r.production&&!r.removed&&!r.cancelled&&!r.needsQuantityReview&&(!r.historicalAtReset||r.reactivated);
  if(!live&&!old)return;
  const paid=Number(old?.amountPaid||0),total=Number(r.quantity)*Number(r.rate);
  if(total<paid)throw Error('Printing total cannot be lower than payments already recorded.');
@@ -32,7 +32,7 @@ async function sync(q){
 function input(label,id,value='',type='text'){return '<label style="display:grid;gap:5px">'+label+'<input id="'+id+'" type="'+type+'" value="'+esc(value)+'" '+(type==='number'?'min="0" step="0.01"':'')+'></label>';}
 async function page(c){container=c;const token=++request;c.innerHTML='<div class="card">Loading supplier records…</div>';try{rows=await list('printingtracker:');if(token!==request||!c.isConnected)return;render(c);}catch(e){c.textContent=e.message;}}
 function render(c){
- c.innerHTML='<div class="topbar"><div><p class="eyebrow">Supplier Payables</p><h2>Supplier Documents & Printing</h2></div><button class="btn" id="sw-refresh">Refresh</button></div><div class="actions"><button class="btn" id="sw-docs">Supplier PDF / Photo</button><button class="btn" id="sw-print">Printing Tracker</button><button class="btn" id="sw-pay">Payables & Payments</button></div><p>Stock purchases follow supplier documents. Printing enters payables at For Production. Archived records remain in the backup.</p><div id="sw-body"></div>';
+ c.innerHTML='<div class="topbar"><div><p class="eyebrow">Supplier Payables</p><h2>Supplier Documents & Printing</h2></div><button class="btn" id="sw-refresh">Refresh</button></div><div class="actions"><button class="btn" id="sw-docs">Supplier PDF / Photo</button><button class="btn" id="sw-print">Printing Tracker</button><button class="btn" id="sw-pay">Payables & Payments</button></div><p>Current payables follow supplier documents. Review their references, due dates and unpaid balances before payment.</p><div id="sw-body"></div>';
  c.querySelector('#sw-refresh').onclick=()=>page(c);c.querySelector('#sw-docs').onclick=()=>{tab='documents';render(c)};c.querySelector('#sw-print').onclick=()=>{tab='printing';render(c)};c.querySelector('#sw-pay').onclick=()=>E.supplierWorkflowClassic(c);
  if(tab==='printing')renderPrinting(c.querySelector('#sw-body'));else {renderUpload(c.querySelector('#sw-body'));documentHistory(c.querySelector('#sw-body'));}
 }
@@ -70,6 +70,13 @@ function review(c,file,hash,text){
  }catch(err){c.querySelector('#sd-error').textContent=err.message;e.target.disabled=false;}};
 }
 function boot(){E=window.__ecohub;if(!E?.syncPayablesForQuotation||!window.__ecohubSupplierPayablesSplitV1){setTimeout(boot,100);return;}if(E.supplierDocumentWorkflow)return;E.supplierDocumentWorkflow=true;
+
+ const baseOutstanding=E.computeOutstandingSupplierPayables;
+ E.computeOutstandingSupplierPayables=function(){
+   if(!E.state.settings.supplierDocumentsOnly)return baseOutstanding();
+   return E.state.payables.filter(p=>p.sourceType==='Supplier Document'&&!p.archived&&!p.cancelled&&p.paymentStatus!=='Fully Paid')
+     .reduce((sum,p)=>sum+Math.max(0,Number(p.remainingBalance??(Number(p.totalSupplierCost||0)-Number(p.amountPaid||0)))||0),0);
+ };
  E.supplierWorkflowClassic=E.renderPayables;E.renderPayables=page;const base=E.syncPayablesForQuotation;E.syncPayablesForQuotation=async q=>{const out=await base(q);await sync(q);return out;};
  // Never persist default demo salesperson names over the owner-maintained roster.
  const setter=E.storageSet;E.storageSet=async function(k,v){if(k==='settings:main')v={...v,salespersons:['Laurence','Anthony','Marcky','Xander']};return setter(k,v);};
