@@ -23,7 +23,7 @@ body.view-sales .financial-report-only{display:none}body.view-financial .sales-r
 <div class="grid" style="padding:0 14px">
 <div class="kpi red"><b>Total Supplier Payables</b><strong id="pTotal">₱0.00</strong></div>
 <div class="kpi"><b>Supplier Documents</b><strong id="pDocuments">₱0.00</strong></div>
-<div class="kpi"><b>Printing Payables</b><strong id="pPrinting">₱0.00</strong></div>
+
 </div><div class="wrap"><table><thead><tr><th>Supplier</th><th>Reference / DR</th><th>Order Date</th><th>Due Date</th><th>Purchase / Source</th><th class="num">Total</th><th class="num">Paid</th><th class="num">Balance</th></tr></thead><tbody id="payableRows"></tbody></table></div></div>
 <div class="section"><div class="head"><h2>Finance Account Balances</h2><span class="mini">Current balances using the August 16 audited reset</span></div><div class="wrap"><table><thead><tr><th>Account</th><th>Classification</th><th class="num">Current Balance</th></tr></thead><tbody id="accountRows"></tbody></table></div></div>
 <div class="section"><div class="head"><h2>Completed Transaction Breakdown</h2><span id="transactionCount" class="pill neutral">0 transactions</span></div><div class="wrap"><table><thead><tr><th>Completed Date</th><th>Quotation</th><th>Client</th><th>Salesperson</th><th class="num">Net Sales</th><th class="num">COGS</th><th class="num">Profit</th><th class="num">Paid</th><th class="num">Receivable</th></tr></thead><tbody id="transactionRows"></tbody></table></div></div>
@@ -105,7 +105,7 @@ function applyReportView(){
 }
 
 function outstandingSupplierRows(){
-  return payables.filter(p=>p&&!p.archived&&!p.cancelled&&p.paymentStatus!=='Fully Paid')
+  return payables.filter(p=>p&&!p.archived&&!p.cancelled&&p.paymentStatus!=='Fully Paid'&&(!settings.supplierDocumentsOnly||p.sourceType==='Supplier Document'))
     .map(p=>{
       const ordered=String(p.dateOrderedFromSupplier||p.purchaseDate||p.quotationDate||'').slice(0,10);
       const remaining=p.remainingBalance!=null&&Number.isFinite(Number(p.remainingBalance))
@@ -119,7 +119,7 @@ function renderSupplierPayables(){
   const rows=outstandingSupplierRows();
   setMoney('pTotal',rows.reduce((sum,row)=>sum+row.remaining,0));
   setMoney('pDocuments',rows.filter(row=>row.p.sourceType==='Supplier Document').reduce((sum,row)=>sum+row.remaining,0));
-  setMoney('pPrinting',rows.filter(row=>row.p.sourceType==='Printing Tracker').reduce((sum,row)=>sum+row.remaining,0));
+
   $('payableCount').textContent=rows.length+' unpaid entries';
   $('payableRows').innerHTML=rows.length?rows.map(({p,ordered,remaining})=>`<tr><td>${esc(p.supplierName||'Supplier not specified')}</td><td>${esc(p.referenceNumber||p.quotationNumber||p.sourceId||'—')}</td><td>${esc(ordered||'Not set')}</td><td>${esc(p.paymentDueDate||'Not set')}</td><td>${esc(p.productName||p.sourceType||'—')}</td><td class="num">${money(p.totalSupplierCost)}</td><td class="num">${money(p.amountPaid)}</td><td class="num red"><b>${money(remaining)}</b></td></tr>`).join(''):'<tr><td colspan="8"><div class="empty">No outstanding supplier payables for this period.</div></td></tr>';
 }
