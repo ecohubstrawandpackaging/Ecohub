@@ -101,7 +101,8 @@ function render(){model=calculate();applyReportView();renderReceivables();const 
 $('salesTransactionRows').innerHTML=salesTransactions.length?salesTransactions.map(x=>`<tr><td>${esc(salesCompletionDate(x.q)||'—')}</td><td>${esc(x.q.date||'—')}</td><td><b>${esc(x.q.number||'—')}</b></td><td>${esc(client(x.q))}</td><td>${esc(salesperson(x.q))}</td><td class="num">${money(x.t.net)}</td><td class="num">${money(x.t.cogs)}</td><td class="num">${money(x.t.profit)}</td><td class="num">${money(x.t.paid)}</td><td class="num">${money(x.t.balance)}</td></tr>`).join(''):'<tr><td colspan="10"><div class="empty">No completed transactions for this period.</div></td></tr>';
 const cm=new Map();for(const x of salesTransactions){const name=client(x.q),key=name.toLowerCase();if(!cm.has(key))cm.set(key,{name,count:0,sales:0,cogs:0,profit:0,paid:0,balance:0});const c=cm.get(key);c.count++;c.sales+=x.t.net;c.cogs+=x.t.cogs;c.profit+=x.t.profit;c.paid+=x.t.paid;c.balance+=x.t.balance}const clients=[...cm.values()].sort((a,b)=>b.sales-a.sales);$('sClients').textContent=clients.length;$('sTransactions').textContent=salesTransactions.length;setMoney('sSales',salesTransactions.reduce((sum,x)=>sum+x.t.net,0));setMoney('sProfit',salesTransactions.reduce((s,x)=>s+x.t.profit,0));$('clientRows').innerHTML=clients.length?clients.map((c,i)=>`<tr><td><b>${i+1}</b></td><td><b>${esc(c.name)}</b></td><td class="num">${c.count}</td><td class="num"><b>${money(c.sales)}</b></td><td class="num">${money(c.cogs)}</td><td class="num green">${money(c.profit)}</td><td class="num">${money(c.paid)}</td><td class="num ${c.balance>0?'red':''}">${money(c.balance)}</td><td class="num">${c.sales?(c.profit/c.sales*100).toFixed(1):'0.0'}%</td></tr>`).join(''):'<tr><td colspan="9"><div class="empty">No recognized client sales in this period.</div></td></tr>'}
 function months(){const old=selectedMonth,currentMonth=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'}).slice(0,7),receivableMonths=quotes.filter(activeReceivable).flatMap(q=>[receivableDate(q).slice(0,7),...positivePayments(q).map(p=>paymentDate(p).slice(0,7))]),actual=[...new Set([...quotes.filter(done).map(month),...quotes.filter(q=>orderStatus(q)==='completed').map(q=>salesCompletionDate(q).slice(0,7)),...receivableMonths,...expenses.map(x=>expenseDate(x).slice(0,7))].filter(Boolean))].sort().reverse(),all=[...new Set([...actual,currentMonth].filter(Boolean))].sort().reverse(),defaultMonth=actual.find(m=>m<=currentMonth)||actual[0]||currentMonth;$('month').innerHTML=all.map(m=>`<option value="${m}">${periodName(m)}${m>currentMonth?' · payable schedule':''}</option>`).join('')+'<option value="ALL">All Transactions</option>';selectedMonth=old&&(old==='ALL'||actual.includes(old))?old:defaultMonth;$('month').value=selectedMonth}
-async function load(){try{
+let refreshingReport=false,reportRefreshTimer;
+async function load(){if(refreshingReport)return;refreshingReport=true;try{
   $('status').textContent='Refreshing financial, sales and partner records…';
   const [q,e,l,s]=await Promise.all([
     sb.from('ecohub_kv').select('value').like('key','quotation:%'),
@@ -112,10 +113,22 @@ async function load(){try{
   for(const x of[q,e,l,s])if(x.error)throw x.error;
   quotes=(q.data||[]).map(x=>x.value).filter(Boolean);expenses=(e.data||[]).map(x=>x.value).filter(Boolean);ledger=(l.data||[]).map(x=>x.value).filter(Boolean);settings=s.data?.value||{};
   months();render();$('status').textContent='Updated '+new Date().toLocaleString('en-PH')+' · '+quotes.length+' quotations loaded · '+model.rows.length+' completed transactions · '+periodName(selectedMonth)
-}catch(e){console.error(e);$('status').textContent='Report failed to load: '+(e.message||e)}}
+}catch(e){console.error(e);$('status').textContent='Report failed to load: '+(e.message||e)}finally{refreshingReport=false;}}
 async function internal(session){if(!session?.user?.id)return false;const r=await sb.from('ecohub_internal_users').select('user_id').eq('user_id',session.user.id).maybeSingle();if(r.error)throw r.error;return !!r.data}
 async function boot(){try{const {data:{session}}=await sb.auth.getSession();if(!session)return show('auth');if(!await internal(session))return show('denied');show('app');await load()}catch(e){show('auth');$('authMsg').textContent=e.message||e}}
 function printMode(mode){$('reportView').value=mode==='print-sales'?'sales':'financial';applyReportView();document.body.classList.remove('print-financial','print-sales');document.body.classList.add(mode);$('reportTitle').textContent=mode==='print-sales'?'Client Sales Report':'Financial Report';window.print()}
-window.addEventListener('afterprint',()=>{document.body.classList.remove('print-financial','print-sales');applyReportView()});$('login').onclick=async()=>{const b=$('login');b.disabled=true;const r=await sb.auth.signInWithPassword({email:$('email').value.trim(),password:$('pass').value});b.disabled=false;$('authMsg').textContent=r.error?r.error.message:'';if(!r.error)boot()};$('logout').onclick=$('switchAccount').onclick=async()=>{await sb.auth.signOut();location.reload()};$('back').onclick=()=>location.href='./';$('refresh').onclick=load;$('month').onchange=e=>{selectedMonth=e.target.value;render()};$('reportView').onchange=applyReportView;$('printFinancial').onclick=()=>printMode('print-financial');$('printSales').onclick=()=>printMode('print-sales');boot();
+window.addEventListener('afterprint',()=>{document.body.classList.remove('print-financial','print-sales');applyReportView()});$('login').onclick=async()=>{const b=$('login');b.disabled=true;const r=await sb.auth.signInWithPassword({email:$('email').value.trim(),password:$('pass').value});b.disabled=false;$('authMsg').textContent=r.error?r.error.message:'';if(!r.error)boot()};$('logout').onclick=$('switchAccount').onclick=async()=>{await sb.auth.signOut();location.reload()};$('back').onclick=()=>location.href='./';$('refresh').onclick=load;$('month').onchange=e=>{selectedMonth=e.target.value;render()};$('reportView').onchange=applyReportView;$('printFinancial').onclick=()=>printMode('print-financial');$('printSales').onclick=()=>printMode('print-sales');
+function queueReportRefresh(){
+  clearTimeout(reportRefreshTimer);
+  reportRefreshTimer=setTimeout(()=>{
+    if(document.visibilityState!=='visible'||$('app').classList.contains('hidden'))return;
+    const payout=document.getElementById('payoutModal');
+    if(payout&&!payout.classList.contains('hidden'))return;
+    load();
+  },350);
+}
+window.addEventListener('focus',queueReportRefresh);
+document.addEventListener('visibilitychange',queueReportRefresh);
+boot();
 })();
 </script></body></html>
