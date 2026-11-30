@@ -8,14 +8,13 @@ const money=v=>'₱'+n(v).toLocaleString('en-PH',{minimumFractionDigits:2,maximu
 const setMoney=(id,v)=>{$(id).textContent=money(v)};
 const DEFAULT_LANCE_LIABILITY={id:'lance_founder_payable',creditor:'Lance',openingAmount:29000,originPeriod:'2026-07',repaymentStartPeriod:'2026-08'};
 const DEFAULT_VEHICLE_LIABILITY={id:'company_vehicle_payable',creditor:'Vehicle Financing',description:'Company vehicle purchase',openingAmount:75000,monthlyRepayment:3000,originPeriod:'2026-10',repaymentStartPeriod:'2026-11',allocationKey:'vehicle_payable',status:'Active'};
-let quotes=[],expenses=[],payouts=[],settings={},liability={...DEFAULT_LANCE_LIABILITY},vehicleLiability={...DEFAULT_VEHICLE_LIABILITY},selectedMonth='',current=null,currentRecipient=null;
+let quotes=[],expenses=[],ownerSalary=[],payouts=[],settings={},liability={...DEFAULT_LANCE_LIABILITY},vehicleLiability={...DEFAULT_VEHICLE_LIABILITY},selectedMonth='',current=null,currentRecipient=null;
 const RECIPIENTS=[
   {key:'xander',name:'Xander',formula:'25% of positive adjusted profit on Xander transactions'},
-  {key:'vehicle_payable',name:'Company Vehicle Payable',formula:'Fixed ₱3,000 monthly repayment, starting November 2026'},
-  {key:'marketing',name:'Marketing',formula:'10% of profit remaining after vehicle repayment'},
-  {key:'payables',name:'Lance Payable Repayment',formula:'10% of profit remaining after vehicle repayment'},
-  {key:'rence',name:'Rence',formula:'40% of profit remaining after vehicle repayment'},
-  {key:'lance',name:'Lance',formula:'40% of profit remaining after vehicle repayment'}
+  {key:'marketing',name:'Marketing',formula:'10% of distributable company profit'},
+  {key:'payables',name:'Lance Payable Repayment',formula:'10% of distributable company profit'},
+  {key:'rence',name:'Rence',formula:'40% of distributable company profit'},
+  {key:'lance',name:'Lance',formula:'40% of distributable company profit'}
 ];
 function show(id){['auth','denied','app'].forEach(x=>$(x).classList.add('hidden'));$(id).classList.remove('hidden')}
 function client(q){return String(q.company||q.customer||q.clientName||'Unassigned Client').trim()||'Unassigned Client'}
@@ -44,7 +43,16 @@ function quoteKey(q){return String(q&&q.id||q&&q.number||'').trim()}
 function relatedQuoteLabel(x){return String(x.relatedQuotationNumber||x.relatedQuotationId||'').trim()}
 function vehicleRepayments(beforePeriod=''){return payouts.filter(x=>x.beneficiaryKey==='vehicle_payable'&&String(x.period||'')>=String(vehicleLiability.repaymentStartPeriod||'2026-11')&&(!beforePeriod||String(x.period||'')<beforePeriod)).reduce((s,x)=>s+n(x.amount),0)}
 function vehicleRemaining(beforePeriod=''){return Math.max(0,n(vehicleLiability.openingAmount||75000)-vehicleRepayments(beforePeriod))}
-function vehicleMonthlyTarget(period){if(!period||period==='ALL'||period<String(vehicleLiability.repaymentStartPeriod||'2026-11'))return 0;return Math.min(n(vehicleLiability.monthlyRepayment||3000),vehicleRemaining(period))}
+function vehicleMonthlyTarget(period){if(period>='2026-11')return 0;if(!period||period==='ALL'||period<String(vehicleLiability.repaymentStartPeriod||'2026-11'))return 0;return Math.min(n(vehicleLiability.monthlyRepayment||3000),vehicleRemaining(period))}
+function renceSalaryFor(period){
+  if(period==='ALL'){
+    const months=[...new Set(quotes.filter(completed).map(monthOf).concat(ownerSalary.map(expenseMonth)))];
+    return months.reduce((sum,month)=>sum+renceSalaryFor(month),0);
+  }
+  if(period<'2026-11')return 0;
+  const recorded=ownerSalary.filter(x=>expenseMonth(x)===period).reduce((sum,x)=>sum+n(x.amount),0);
+  return Math.max(recorded,period==='2026-11'?4500:6000);
+}
 function periodData(){
   const needle=$('search').value.trim().toLowerCase();
   const qrows=quotes.filter(completed).filter(q=>selectedMonth==='ALL'||monthOf(q)===selectedMonth);
@@ -56,9 +64,10 @@ function periodData(){
   const models=base.map(x=>{const idKey=quoteKey(x.q),numberKey=String(x.q.number||'').trim(),linkedExpense=(relatedByQuote.get(idKey)||0)+(numberKey&&numberKey!==idKey?(relatedByQuote.get(numberKey)||0):0),adjusted=x.t.profit-linkedExpense,commission=x.isXander?Math.max(0,adjusted)*.25:0;return{...x,allocatedExpense:linkedExpense,adjusted,commission,afterXander:adjusted-commission}});
   const unassignedRelated=erows.filter(x=>expenseScope(x)==='transaction_related'&&!knownKeys.has(expenseQuoteKey(x))).reduce((s,x)=>s+n(x.amount),0);
   const afterExpenses=gross-expenseTotal,xander=models.reduce((s,x)=>s+x.commission,0),afterXanderPool=Math.max(0,afterExpenses-xander),vehiclePayable=vehicleMonthlyTarget(selectedMonth),distributable=Math.max(0,afterXanderPool-vehiclePayable);
-  const targets={xander,vehicle_payable:vehiclePayable,marketing:distributable*.10,payables:distributable*.10,rence:distributable*.40,lance:distributable*.40};
+  const renceGross=distributable*.40,renceSalary=renceSalaryFor(selectedMonth);
+  const targets={xander,vehicle_payable:vehiclePayable,marketing:distributable*.10,payables:distributable*.10,rence:Math.max(0,renceGross-renceSalary),lance:distributable*.40};
   const shown=models.filter(x=>!needle||client(x.q).toLowerCase().includes(needle)||String(x.q.number||'').toLowerCase().includes(needle)||salesperson(x.q).toLowerCase().includes(needle)).sort((a,b)=>completedDate(b.q).localeCompare(completedDate(a.q)));
-  return{models:shown,allModels:models,periodTransactionCount:models.length,expenses:erows,gross,expenseTotal,afterExpenses,xander,afterXanderPool,vehiclePayable,distributable,targets,unassignedRelated};
+  return{renceGross,renceSalary,renceSalaryShortfall:Math.max(0,renceSalary-renceGross),models:shown,allModels:models,periodTransactionCount:models.length,expenses:erows,gross,expenseTotal,afterExpenses,xander,afterXanderPool,vehiclePayable,distributable,targets,unassignedRelated};
 }
 function payoutPeriodRows(){return payouts.filter(x=>selectedMonth==='ALL'||x.period===selectedMonth)}
 function paidFor(key){return payoutPeriodRows().filter(x=>x.beneficiaryKey===key).reduce((s,x)=>s+n(x.amount),0)}
@@ -66,6 +75,7 @@ function liabilityRepayments(beforePeriod=''){return payouts.filter(x=>x.benefic
 function liabilityRemaining(beforePeriod=''){return Math.max(0,n(liability.openingAmount||29000)-liabilityRepayments(beforePeriod))}
 function latestCalculationSnapshot(){return payoutPeriodRows().filter(x=>x&&x.calculationSnapshot&&x.createdAt).sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)))[0]||null}
 function auditedView(data){
+  if(selectedMonth>='2026-11')return {...data,audited:false};
   const payout=latestCalculationSnapshot();if(!payout||selectedMonth==='ALL')return{...data,audited:false};
   const snap=payout.calculationSnapshot||{},distributable=n(snap.profitAfterVehicle??snap.profitAfterXander),vehiclePayable=n(snap.vehiclePayable),xander=n(snap.xanderCommission);
   return{...data,audited:true,auditPayout:payout,gross:n(snap.grossProfit),expenseTotal:n(snap.expenses),afterExpenses:n(snap.profitAfterExpenses),xander,afterXanderPool:n(snap.profitAfterXander),vehiclePayable,distributable,targets:{xander,vehicle_payable:vehiclePayable,marketing:distributable*.10,payables:distributable*.10,rence:distributable*.40,lance:distributable*.40}};
@@ -81,7 +91,7 @@ function reconciliationRows(){
   return{payout,cutoff,late,lateProfit,baseGross,baseExpenses,baseXander,baseDistributable,profitCorrection,expenseCorrection,xanderCorrection,delta};
 }
 function renderReconciliation(){
-  const r=reconciliationRows(),section=$('reconciliationSection');if(!section)return;if(!r){section.classList.add('hidden');return}section.classList.remove('hidden');
+  const r=selectedMonth>='2026-11'?null:reconciliationRows(),section=$('reconciliationSection');if(!section)return;if(!r){section.classList.add('hidden');return}section.classList.remove('hidden');
   setMoney('reconBaseline',r.baseDistributable);setMoney('reconCurrent',current.distributable);setMoney('reconChange',r.delta);$('reconChange').className=r.delta>.004?'loss':'';
   $('reconCutoff').textContent=`Original distribution snapshot: ${r.cutoff||'—'} · ${money(r.baseDistributable)} distributable profit`;
   const detail=r.late.map(x=>({date:adjustmentDate(x.q),reference:x.q.number||'—',client:client(x.q),amount:x.t.profit,reason:'Quotation recognized or corrected after the original August distribution'}));
@@ -96,6 +106,7 @@ function render(){
   current=periodData();
   if(selectedMonth!=='ALL')current.targets.payables=Math.min(current.targets.payables,liabilityRemaining(selectedMonth));
   const view=auditedView(current);current.auditView=view;
+  setMoney('kRenceGross',view.renceGross??view.targets.rence);setMoney('kRenceSalary',view.renceSalary||0);setMoney('kRenceShortfall',view.renceSalaryShortfall||0);
   setMoney('kGross',view.gross);setMoney('kExpenses',view.expenseTotal);setMoney('kAfterExpenses',view.afterExpenses);setMoney('kXander',view.xander);setMoney('kVehiclePayable',view.targets.vehicle_payable);setMoney('kVehicleRemaining',vehicleRemaining());setMoney('kDistributable',view.distributable);setMoney('kRence',view.targets.rence);setMoney('kLance',view.targets.lance);setMoney('kMarketing',view.targets.marketing);setMoney('kPayables',view.targets.payables);setMoney('kPayableRemaining',liabilityRemaining());
   $('periodLabel').textContent=monthName(selectedMonth)+(view.audited?' · Audited payout snapshot':'');$('count').textContent=current.models.length+' transaction'+(current.models.length===1?'':'s');$('expenseCount').textContent=current.expenses.length+' expense'+(current.expenses.length===1?'':'s');
   $('payoutRows').innerHTML=RECIPIENTS.map(r=>{const target=view.targets[r.key]||0,paid=paidFor(r.key),remaining=Math.max(0,target-paid),done=remaining<.005&&target>0,disabled=selectedMonth==='ALL'||remaining<.005;return `<tr class="${remaining>.004?'pending-row':''}"><td><b>${esc(r.name)}</b></td><td>${esc(r.formula)}</td><td class="num"><b>${money(target)}</b></td><td class="num">${money(paid)}</td><td class="num ${remaining>.004?'loss':''}"><b>${money(remaining)}</b></td><td><span class="pill ${done?'good':target>0?'bad':'neutral'}">${done?'Fully Distributed':target>0?'Pending review':'No Allocation'}</span></td><td><button class="btn ${disabled?'':'dark'}" data-pay="${r.key}" ${disabled?'disabled':''}>Distribute</button></td></tr>`}).join('');
@@ -126,7 +137,7 @@ async function confirmPayout(){
   if(!date)return alert('Choose the payment date.');if(!account)return alert('Choose the source Finance account.');if(amount<=0)return alert('Enter a valid amount.');if(amount>currentRecipient.remaining+.005)return alert('Amount cannot exceed the remaining allocation.');
   const b=$('payoutConfirm');b.disabled=true;b.textContent='Recording…';const createdAt=new Date().toISOString(),id=uid('pp'),ledgerId=uid('clpd'),reference=$('payReference').value.trim(),remarks=$('payRemarks').value.trim();
   const isLancePayable=currentRecipient.key==='payables',isVehicle=currentRecipient.key==='vehicle_payable',isLiability=isLancePayable||isVehicle,liabilityKey=isLancePayable?'lance_founder_payable':isVehicle?'company_vehicle_payable':'',settlementMethod=account.startsWith('Partner -')?'partner_offset':'cash_transfer';
-  const basis=current.auditView||current,payout={id,period:selectedMonth,beneficiaryKey:currentRecipient.key,beneficiaryName:currentRecipient.name,amount,date,account,referenceNumber:reference,remarks,ledgerEntryId:ledgerId,createdAt,liabilityKey,liabilityRepayment:isLiability,settlementMethod,calculationSnapshot:{grossProfit:basis.gross,expenses:basis.expenseTotal,profitAfterExpenses:basis.afterExpenses,xanderCommission:basis.xander,profitAfterXander:basis.afterXanderPool,vehiclePayable:basis.vehiclePayable,profitAfterVehicle:basis.distributable,targetAllocation:currentRecipient.target}};
+  const basis=current.auditView||current,payout={id,period:selectedMonth,beneficiaryKey:currentRecipient.key,beneficiaryName:currentRecipient.name,amount,date,account,referenceNumber:reference,remarks,ledgerEntryId:ledgerId,createdAt,liabilityKey,liabilityRepayment:isLiability,settlementMethod,calculationSnapshot:{renceSalary:basis.renceSalary||0,renceGross:basis.renceGross??basis.targets.rence,grossProfit:basis.gross,expenses:basis.expenseTotal,profitAfterExpenses:basis.afterExpenses,xanderCommission:basis.xander,profitAfterXander:basis.afterXanderPool,vehiclePayable:basis.vehiclePayable,profitAfterVehicle:basis.distributable,targetAllocation:currentRecipient.target}};
   const transactionType=isLancePayable?'Lance Payable Repayment':isVehicle?'Vehicle Payable Repayment':'Profit Distribution';
   const source=isLancePayable?'10% Profit Allocation — Lance Payable':isVehicle?'Fixed Monthly Allocation — Company Vehicle':'Profit Distribution — '+currentRecipient.name;
   const ledger={id:ledgerId,date,time:nowTime(),transactionType,source,referenceNumber:reference,clientOrSupplier:currentRecipient.name,account,cashIn:0,cashOut:amount,remarks:remarks||`${monthName(selectedMonth)} payment`,createdAt,recordedBy:'',history:[],profitPayoutId:id,profitPeriod:selectedMonth,liabilityKey,settlementMethod};
@@ -135,17 +146,19 @@ async function confirmPayout(){
 async function verifyInternal(session){if(!session?.user?.id)return false;const {data,error}=await sb.from('ecohub_internal_users').select('user_id').eq('user_id',session.user.id).maybeSingle();if(error)throw error;return !!data}
 async function load(){try{
   $('status').textContent='Refreshing completed transactions, expenses, payouts and Finance accounts…';
-  const [q,e,p,s,li,vi]=await Promise.all([
+  const [q,e,p,s,li,vi,os]=await Promise.all([
     sb.from('ecohub_kv').select('key,value').like('key','quotation:%'),
     sb.from('ecohub_kv').select('key,value').like('key','expense:%'),
     sb.from('ecohub_kv').select('key,value').like('key','profit_payout:%'),
     sb.from('ecohub_kv').select('key,value').eq('key','settings:main').maybeSingle(),
     sb.from('ecohub_kv').select('key,value').eq('key','liability:lance_founder_payable').maybeSingle(),
-    sb.from('ecohub_kv').select('key,value').eq('key','liability:company_vehicle_payable').maybeSingle()
+    sb.from('ecohub_kv').select('key,value').eq('key','liability:company_vehicle_payable').maybeSingle(),
+    sb.from('ecohub_kv').select('key,value').like('key','owner_salary:%')
   ]);
-  for(const x of[q,e,p,s,li,vi])if(x.error)throw x.error;
+  for(const x of[q,e,p,s,li,vi,os])if(x.error)throw x.error;
+  ownerSalary=(os.data||[]).map(x=>x.value).filter(Boolean);
   quotes=(q.data||[]).map(x=>x.value).filter(Boolean);expenses=(e.data||[]).map(x=>x.value).filter(Boolean);payouts=(p.data||[]).map(x=>x.value).filter(Boolean);settings=s.data?.value||{};liability={...DEFAULT_LANCE_LIABILITY,...(li.data?.value||{})};vehicleLiability={...DEFAULT_VEHICLE_LIABILITY,...(vi.data?.value||{})};
-  months();render();$('status').textContent='Updated '+new Date().toLocaleString('en-PH')+' · '+quotes.filter(completed).length+' completed transactions · '+expenses.filter(x=>n(x.amount)>0).length+' recorded expenses · Vehicle payable '+money(vehicleRemaining())+' · Lance payable '+money(liabilityRemaining())
+  months();render();$('status').textContent='Updated '+new Date().toLocaleString('en-PH')+' · '+quotes.filter(completed).length+' completed transactions · '+expenses.filter(x=>n(x.amount)>0).length+' company expenses'+' · Lance payable '+money(liabilityRemaining())
 }catch(e){console.error(e);$('status').textContent='Could not load distribution data: '+(e.message||e)}}
 function exportCsv(){const d=current||periodData(),data=[['TYPE','DATE','REFERENCE','CLIENT / DESCRIPTION','SALESPERSON / CATEGORY','NET SALES','COGS','GROSS PROFIT','LINKED EXPENSE','ADJUSTED PROFIT','XANDER 25%','AFTER XANDER'],...d.models.map(x=>['TRANSACTION',completedDate(x.q),x.q.number||'',client(x.q),salesperson(x.q),x.t.net,x.t.cogs,x.t.profit,x.allocatedExpense,x.adjusted,x.commission,x.afterXander]),...d.expenses.map(x=>['EXPENSE',expenseDate(x),relatedQuoteLabel(x),x.description||x.payee||'',(x.category||'')+' · '+(expenseScope(x)==='transaction_related'?'Related':'General Company'),0,0,0,x.amount,0,0,0])],csv=data.map(row=>row.map(v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"').join(',')).join('\n'),blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=globalThis.URL.createObjectURL(blob);a.download='EcoHub-Profit-Distribution-'+selectedMonth+'.csv';a.click();setTimeout(()=>globalThis.URL.revokeObjectURL(a.href),500)}
 async function bootstrap(){try{const {data:{session}}=await sb.auth.getSession();if(!session){show('auth');return}if(!await verifyInternal(session)){show('denied');return}show('app');await load()}catch(e){console.error(e);show('auth');$('authMsg').textContent=e.message||String(e)}}
