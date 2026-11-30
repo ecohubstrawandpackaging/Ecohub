@@ -13,6 +13,7 @@ async function inject(E,container){
  loading=true;
  try{
   const liability=await E.storageGet('liability:company_vehicle_payable')||{id:'company_vehicle_payable',openingAmount:75000,monthlyRepayment:3000,repaymentStartPeriod:'2026-11',status:'Active'};
+  if(liability.status==='Paused')return;
   const keys=await E.storageListKeys('profit_payout:');
   const values=await Promise.all(keys.map(k=>E.storageGet(k)));
   const payments=values.filter(x=>x&&x.beneficiaryKey==='vehicle_payable'&&Number(x.amount)>0);
