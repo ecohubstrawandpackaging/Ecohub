@@ -53,8 +53,8 @@ function boot(){
     const date=new Date(start+'T00:00:00');date.setMonth(date.getMonth()+1);date.setDate(0);
     return{start,end:date.toISOString().slice(0,10)};
   }
-  function history(month,account){
-    const bounds=monthBounds(month),balances=baselineMap(),opening=new Map(balances),rows=[];
+  function statement(start,end,account){
+    const bounds={start,end},balances=baselineMap(),opening=new Map(balances),rows=[];
     for(const e of events()){
       const name=e.account||'Unassigned',before=N(balances.get(name));
       const after=isReset(e)?resetValue(e):before+N(e.cashIn)-N(e.cashOut);
@@ -72,7 +72,13 @@ function boot(){
     const endMap=new Map(opening);
     rows.forEach(row=>endMap.set(row.e.account||'Unassigned',row.after));
     const endingBalance=account?N(endMap.get(account)):[...endMap.values()].reduce((sum,v)=>sum+N(v),0);
-    return{bounds,rows:filtered.slice().reverse(),moneyIn,moneyOut,openingBalance,endingBalance};
+    return{bounds,rows:filtered.slice(),moneyIn,moneyOut,openingBalance,endingBalance,adjustments:filtered.filter(row=>isReset(row.e)).reduce((sum,row)=>sum+row.after-row.before,0)};
+  }
+  E.accountStatement=statement;
+  function history(month,account){
+    const bounds=monthBounds(month),data=statement(bounds.start,bounds.end,account);
+    data.rows.reverse();
+    return data;
   }
   function monthLabel(month){
     return new Date(month+'-01T00:00:00').toLocaleDateString('en-PH',{month:'long',year:'numeric'});
