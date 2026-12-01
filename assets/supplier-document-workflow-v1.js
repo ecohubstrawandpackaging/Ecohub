@@ -36,7 +36,83 @@ function render(c){
  c.querySelector('#sw-refresh').onclick=()=>page(c);c.querySelector('#sw-docs').onclick=()=>{tab='documents';render(c)};c.querySelector('#sw-print').onclick=()=>{tab='printing';render(c)};c.querySelector('#sw-pay').onclick=()=>E.supplierWorkflowClassic(c);
  if(tab==='printing')renderPrinting(c.querySelector('#sw-body'));else {renderUpload(c.querySelector('#sw-body'));documentHistory(c.querySelector('#sw-body'));}
 }
-async function documentHistory(c){const h=document.createElement('div');h.className='card';h.textContent='Loading uploaded documents…';c.append(h);try{const docs=await list('supplierDocument:');if(!h.isConnected)return;h.innerHTML='<h3>Uploaded supplier documents</h3>'+ (docs.length?'<div style="overflow:auto"><table class="data"><thead><tr><th>Date</th><th>Supplier</th><th>Reference</th><th>Total</th><th>Original</th></tr></thead><tbody>'+docs.map(d=>'<tr><td>'+esc(d.date)+'</td><td>'+esc(d.supplier)+'</td><td>'+esc(d.reference)+'</td><td>'+money(d.total)+'</td><td>'+(/^data:(application\/pdf|image\/(jpeg|png|webp));base64,/.test(d.dataUrl||'')?'<a class="btn small" download="'+esc(d.filename)+'" href="'+esc(d.dataUrl)+'">Download</a>':'Unavailable')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No supplier documents uploaded yet.</p>');}catch(err){h.textContent=err.message;}}
+function documentBalance(p){
+ const total=Number(p.totalSupplierCost)||0,paid=Number(p.amountPaid)||0;
+ return p.paymentStatus==='Fully Paid'?0:Math.max(0,Number(p.remainingBalance??(total-paid))||0);
+}
+function documentSummary(d,payables){
+ const linked=payables.filter(p=>p.sourceType==='Supplier Document'&&p.sourceId===d.id&&!p.archived&&!p.cancelled);
+ const total=linked.length?linked.reduce((sum,p)=>sum+(Number(p.totalSupplierCost)||0),0):Number(d.total)||0;
+ const paid=linked.reduce((sum,p)=>sum+(Number(p.amountPaid)||0),0);
+ const balance=linked.reduce((sum,p)=>sum+documentBalance(p),0);
+ return {linked,total,paid,balance,status:!linked.length?'No active payables':balance<=.004?'Paid':paid>0?'Partial Payment':'To Pay'};
+}
+async function documentHistory(c){
+ const h=document.createElement('div');h.className='card';h.textContent='Loading uploaded documents…';c.append(h);
+ try{
+  const [docs,payables,payments]=await Promise.all([list('supplierDocument:'),list('payable:'),list('supplierPayment:')]);
+  if(!h.isConnected)return;
+  E.state.payables=payables;E.state.supplierPayments=payments;
+  const models=docs.map(d=>({d,...documentSummary(d,payables)}));
+  h.innerHTML='<h3>Uploaded supplier documents</h3><div style="overflow:auto"><table class="data"><thead><tr><th>Date</th><th>Supplier</th><th>Reference</th><th>Total</th><th>Paid</th><th>Remaining</th><th>Status</th><th>Payment</th><th>Original</th></tr></thead><tbody>'+
+   (models.map((m,i)=>'<tr><td>'+esc(m.d.date)+'</td><td>'+esc(m.d.supplier)+'</td><td>'+esc(m.d.reference)+'</td><td>'+money(m.total)+'</td><td>'+money(m.paid)+'</td><td><b>'+money(m.balance)+'</b></td><td><span class="pill '+(m.balance<=.004?'green':m.paid>0?'orange':'red')+'">'+esc(m.status)+'</span></td><td><button class="btn small" data-document-payment="'+i+'">'+(m.balance>.004?'Record Payment':'Payment History')+'</button></td><td>'+
+    (/^data:(application\/pdf|image\/(jpeg|png|webp));base64,/.test(m.d.dataUrl||'')?'<a class="btn small" download="'+esc(m.d.filename)+'" href="'+esc(m.d.dataUrl)+'">Download</a>':'Unavailable')+'</td></tr>').join('')||'<tr><td colspan="9">No supplier documents uploaded yet.</td></tr>')+
+   '</tbody></table></div><div data-document-payment-panel></div>';
+  h.querySelectorAll('[data-document-payment]').forEach(button=>button.onclick=()=>renderDocumentPayment(h,models[Number(button.dataset.documentPayment)],c));
+ }catch(err){h.textContent=err.message;}
+}
+function renderDocumentPayment(h,model,c){
+ const {d,linked,balance}=model;
+ const slot=h.querySelector('[data-document-payment-panel]');
+ const open=linked.filter(p=>documentBalance(p)>.004).sort((a,b)=>String(a.paymentDueDate||'9999').localeCompare(String(b.paymentDueDate||'9999')));
+ const ids=new Set(linked.map(p=>p.id));
+ const history=(E.state.supplierPayments||[]).map(payment=>({payment,amount:(payment.relatedPayables||[]).filter(p=>ids.has(p.payableId)).reduce((sum,p)=>sum+(Number(p.amount)||0),0)})).filter(x=>x.amount>0);
+ const accounts=E.state.settings.cashAccounts||[],methods=E.state.settings.paymentMethods||['Bank Transfer','Cash'];
+ slot.innerHTML='<div style="border-top:1px solid var(--line);margin-top:18px;padding-top:16px"><h3>'+esc(d.reference)+' — Payments</h3>'+
+  (open.length?'<form data-document-pay-form><div class="table-wrap"><table class="data"><thead><tr><th>Select</th><th>Reference / DR</th><th>Due Date</th><th>Paid</th><th>Remaining</th></tr></thead><tbody>'+open.map(p=>'<tr><td><input type="checkbox" name="payable" value="'+esc(p.id)+'" checked aria-label="Select '+esc(p.referenceNumber||p.productName||p.id)+'"></td><td>'+esc(p.referenceNumber||p.productName||p.id)+'</td><td>'+esc(p.paymentDueDate||'Not set')+'</td><td>'+money(p.amountPaid)+'</td><td>'+money(documentBalance(p))+'</td></tr>').join('')+'</tbody></table></div><div class="grid" style="margin-top:12px">'+
+  '<label>Payment Date<input name="date" type="date" value="'+esc(E.todayISO())+'" required></label>'+
+  '<label>Amount<input name="amount" type="number" min="0.01" step="0.01" max="'+balance.toFixed(2)+'" value="'+balance.toFixed(2)+'" required></label>'+
+  '<label>Bank / Paid From<select name="account" required>'+accounts.map(a=>'<option>'+esc(a)+'</option>').join('')+'</select></label>'+
+  '<label>Method<select name="method">'+methods.map(m=>'<option>'+esc(m)+'</option>').join('')+'</select></label>'+
+  '<label>Reference<input name="reference"></label><label>Remarks<input name="remarks"></label></div>'+
+  '<p>Enter the amount paid. Payment applies to the selected lines in due-date order.</p><button class="btn primary" type="submit">Save Payment & Post to Finance</button><p role="status" data-document-pay-status></p></form>':'<p>This document has no remaining unpaid balance.</p>')+
+  '<h4>Payment History</h4><div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Paid From</th><th>Amount Applied</th><th>Reference</th><th>Finance Record</th></tr></thead><tbody>'+
+  (history.map(({payment,amount})=>'<tr><td>'+esc(payment.paymentDate)+'</td><td>'+esc(payment.account||'Not recorded')+'</td><td>'+money(amount)+'</td><td>'+esc(payment.referenceNumber||'—')+'</td><td>'+esc(payment.ledgerEntryId||'No link recorded')+'</td></tr>').join('')||'<tr><td colspan="5">No payments recorded yet.</td></tr>')+
+  '</tbody></table></div></div>';
+ const form=slot.querySelector('form');
+ if(form){
+  form.dataset.requestId=crypto.randomUUID();
+  form.addEventListener('change',event=>{
+   if(event.target.name!=='payable')return;
+   const selected=new Set([...form.querySelectorAll('[name="payable"]:checked')].map(el=>el.value));
+   const total=open.filter(p=>selected.has(p.id)).reduce((sum,p)=>sum+documentBalance(p),0);
+   form.elements.amount.max=total.toFixed(2);form.elements.amount.value=total.toFixed(2);
+  });
+  form.onsubmit=async event=>{
+   event.preventDefault();
+   const button=form.querySelector('button[type="submit"]'),status=form.querySelector('[data-document-pay-status]');
+   if(button.disabled)return;
+   const selected=[...form.querySelectorAll('[name="payable"]:checked')].map(el=>el.value);
+   const amount=Number(form.elements.amount.value),total=open.filter(p=>selected.includes(p.id)).reduce((sum,p)=>sum+documentBalance(p),0);
+   if(!selected.length||!Number.isFinite(amount)||amount<=0||Math.abs(amount*100-Math.round(amount*100))>.00001||amount>total+.004){status.textContent='Select unpaid lines and enter an amount within their remaining balance.';return;}
+   if(!form.elements.date.value||!form.elements.account.value){status.textContent='Choose the payment date and source bank/account.';return;}
+   const payload={requestId:form.dataset.requestId,payableIds:selected,amount,date:form.elements.date.value,account:form.elements.account.value,method:form.elements.method.value,reference:form.elements.reference.value.trim(),remarks:form.elements.remarks.value.trim()};
+   button.disabled=true;status.textContent='Saving payment…';
+   try{
+    if(!E.supabaseClient)throw Error('Cloud connection required to record payment.');
+    const {data,error}=await E.supabaseClient.rpc('record_supplier_payment',{payload});
+    if(error)throw error;
+    if(!data?.payment||!data?.ledger)throw Error('Could not confirm the saved result. Retry this payment to check.');
+    E.state.cashLedger=E.state.cashLedger||[];
+    if(!E.state.cashLedger.some(e=>e.id===data.ledger.id))E.state.cashLedger.push(data.ledger);
+    if(!E.state.supplierPayments.some(p=>p.id===data.payment.id))E.state.supplierPayments.unshift(data.payment);
+    E.toast(money(data.payment.amountPaid)+' supplier payment saved from '+data.payment.account);
+    if(h.isConnected){h.remove();await documentHistory(c);}
+   }catch(error){status.textContent=error.message||'Payment could not be confirmed. Retry the same payment.';button.disabled=false;}
+  };
+ }
+ slot.scrollIntoView({behavior:'smooth',block:'start'});
+}
 function renderPrinting(c){
  const visible=rows.filter(r=>!r.removed),qty=visible.filter(r=>!r.cancelled&&!r.needsQuantityReview).reduce((a,r)=>a+Number(r.quantity||0),0);
  c.innerHTML='<div class="card"><h3>Printing Tracker</h3><p>Total tracked: '+qty.toLocaleString()+' cups with confirmed units; '+visible.filter(r=>r.needsQuantityReview).length+' rows need cup-count review. Default rate: ₱0.80/cup. Historical rows do not create new debt unless you explicitly activate them.</p><input id="sw-search" placeholder="Search client or quotation"><div style="overflow:auto"><table class="data"><thead><tr><th>Quotation / Client</th><th>Product</th><th>Status</th><th>Quoted cups</th><th>Printing cups</th><th>Rate</th><th>Total</th><th>Payable</th><th></th></tr></thead><tbody>'+visible.map(r=>'<tr data-search="'+esc((r.quotationNumber+' '+r.client).toLowerCase())+'"><td>'+esc(r.quotationNumber)+'<br>'+esc(r.client)+'</td><td>'+esc(r.productName)+'</td><td>'+esc(r.orderStatus)+(r.needsQuantityReview?'<br>Check unit / cup count':'')+'</td><td>'+Number(r.quotedQty||0).toLocaleString()+'</td><td>'+Number(r.quantity||0).toLocaleString()+'</td><td>'+money(r.rate)+'</td><td>'+money(r.total??r.quantity*r.rate)+'</td><td>'+esc(r.cancelled?'Cancelled':r.historicalAtReset&&!r.reactivated?'Historical — excluded':r.production?'In payables':'Not in production')+'</td><td><button class="btn small" data-edit="'+esc(r.id)+'">Edit</button></td></tr>').join('')+'</tbody></table></div></div>';
