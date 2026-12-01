@@ -1,7 +1,7 @@
 (function(){
   'use strict';
 
-  const UI={tab:'PRINTING',selected:new Set(),open:new Set(),classic:false,refreshToken:0,undo:null,undoLoaded:false};
+  const UI={tab:'PACKAGING',selected:new Set(),open:new Set(),classic:false,refreshToken:0,undo:null,undoLoaded:false};
 
   function waitForApp(){
     const E=window.__ecohub;
@@ -218,7 +218,7 @@
 
   function lineHtml(pay,index){
     const canSelect=balance(pay)>0.004;
-    return `<tr><td><input class="spp-check spp-line-check" data-id="${esc(pay.id)}" type="checkbox" ${UI.selected.has(pay.id)?'checked':''} ${canSelect?'':'disabled'}></td><td>${Number(pay.batchLineNumber)||index+1}</td><td><b>${esc(pay.productName||'—')}</b><div class="spp-meta">${esc(pay.client||pay.sourceType||'')}</div></td><td>${esc(pay.sourceNotes||pay.remarks||'—')}</td><td class="num">${number(pay.qtyToPurchase||pay.qtyOrdered)}</td><td class="num">${money(pay.supplierUnitCost)}</td><td class="num">${money(pay.totalSupplierCost)}</td><td class="num">${money(pay.amountPaid)}${linkedSummary(window.__ecohub,pay)}</td><td class="num"><b>${money(balance(pay))}</b></td><td>${formatDate(pay.paymentDueDate)}</td><td>${badge(status(pay))}</td><td><div class="actions" style="gap:5px;flex-wrap:nowrap"><button class="btn small" data-spp-edit="${esc(pay.id)}">Edit</button><button class="btn small danger" data-spp-delete="${esc(pay.id)}">Delete</button></div></td></tr>`;
+    return `<tr><td><input class="spp-check spp-line-check" data-id="${esc(pay.id)}" type="checkbox" ${UI.selected.has(pay.id)?'checked':''} ${canSelect?'':'disabled'}></td><td>${Number(pay.batchLineNumber)||index+1}</td><td><b>${esc(pay.productName||'—')}</b><div class="spp-meta">${esc(pay.client||pay.sourceType||'')}</div></td><td>${esc(pay.sourceNotes||pay.remarks||'—')}</td><td class="num">${number(pay.qtyToPurchase||pay.qtyOrdered)}</td><td class="num">${money(pay.supplierUnitCost)}</td><td class="num">${money(pay.totalSupplierCost)}</td><td class="num">${money(pay.amountPaid)}${linkedSummary(window.__ecohub,pay)}</td><td class="num"><b>${money(balance(pay))}</b></td><td>${formatDate(pay.paymentDueDate)}</td><td>${badge(status(pay))}</td><td><div class="actions" style="gap:5px;flex-wrap:nowrap">${canSelect?'<button class="btn small primary" data-spp-pay="'+esc(pay.id)+'">Pay / Record Payment</button>':''}<button class="btn small" data-spp-edit="${esc(pay.id)}">Edit</button><button class="btn small danger" data-spp-delete="${esc(pay.id)}">Delete</button></div></td></tr>`;
   }
 
   function wireGroups(E,container,classicRender,groups){
@@ -237,6 +237,11 @@
       const groupCheck=section.querySelector('.spp-group-check');
       groupCheck.onchange=toggleGroup;
       section.querySelectorAll('.spp-line-check').forEach(check=>check.onchange=()=>{check.checked?UI.selected.add(check.dataset.id):UI.selected.delete(check.dataset.id);renderPayment(E,container,classicRender);syncGroupChecks(container,groups);});
+      section.querySelectorAll('[data-spp-pay]').forEach(button=>button.onclick=()=>{
+        UI.selected.clear();UI.selected.add(button.dataset.sppPay);
+        renderPayment(E,container,classicRender);syncGroupChecks(container,groups);
+        container.querySelector('#spp-payment-slot').scrollIntoView({behavior:'smooth',block:'center'});
+      });
       section.querySelectorAll('[data-spp-edit]').forEach(button=>button.onclick=()=>openPayableEditor(E,container,classicRender,button.dataset.sppEdit));
       section.querySelectorAll('[data-spp-delete]').forEach(button=>button.onclick=()=>deletePayable(E,container,classicRender,button.dataset.sppDelete));
       const header=section.querySelector('[data-longpress-group]');
@@ -342,50 +347,49 @@
     const settings=E.state.settings||{};
     const methods=settings.paymentMethods&&settings.paymentMethods.length?settings.paymentMethods:['Bank Transfer','Cash'];
     const accounts=settings.cashAccounts&&settings.cashAccounts.length?settings.cashAccounts:['Cash on Hand'];
-    slot.innerHTML=`<div class="card spp-payment"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap"><div><h3 style="margin:0 0 3px">Pay Selected Supplier Lines</h3><div class="spp-help">${selected.length} line${selected.length===1?'':'s'} selected · ${suppliers.map(esc).join(', ')} · selected balance <b>${money(total)}</b></div></div><button class="btn small" id="spp-clear-selection">Clear Selection</button></div><div class="spp-payment-grid" style="margin-top:12px"><div class="spp-field"><label>Payment Date</label><input id="spp-pay-date" type="date" value="${today()}"></div><div class="spp-field"><label>Amount</label><input id="spp-pay-amount" type="number" min="0.01" step="0.01" value="${total.toFixed(2)}"></div><div class="spp-field"><label>Method</label><select id="spp-pay-method">${methods.map(v=>'<option>'+esc(v)+'</option>').join('')}</select></div><div class="spp-field"><label>Paid From</label><select id="spp-pay-account">${accounts.map(v=>'<option>'+esc(v)+'</option>').join('')}</select></div><div class="spp-field"><label>Reference</label><input id="spp-pay-ref" placeholder="Bank / receipt reference"></div><div class="spp-field full-mobile"><label>Remarks</label><input id="spp-pay-remarks" placeholder="Optional payment note"></div></div><div class="actions" style="margin-top:12px"><button class="btn primary" id="spp-save-payment">Save Payment & Post to Finance</button></div></div>`;
+    slot.innerHTML=`<div class="card spp-payment"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap"><div><h3 style="margin:0 0 3px">Pay Selected Supplier Lines</h3><div class="spp-help">${selected.length} line${selected.length===1?'':'s'} selected · ${suppliers.map(esc).join(', ')} · selected balance <b>${money(total)}</b></div></div><button class="btn small" id="spp-clear-selection">Clear Selection</button></div><div class="spp-payment-grid" style="margin-top:12px"><div class="spp-field"><label>Payment Date</label><input id="spp-pay-date" type="date" value="${today()}"></div><div class="spp-field"><label>Amount</label><input id="spp-pay-amount" type="number" min="0.01" step="0.01" value="${total.toFixed(2)}"></div><div class="spp-field"><label>Method</label><select id="spp-pay-method">${methods.map(v=>'<option>'+esc(v)+'</option>').join('')}</select></div><div class="spp-field"><label>Bank / Paid From</label><select id="spp-pay-account">${accounts.map(v=>'<option>'+esc(v)+'</option>').join('')}</select></div><div class="spp-field"><label>Reference</label><input id="spp-pay-ref" placeholder="Bank / receipt reference"></div><div class="spp-field full-mobile"><label>Remarks</label><input id="spp-pay-remarks" placeholder="Optional payment note"></div></div><div class="actions" style="margin-top:12px"><button class="btn primary" id="spp-save-payment">Save Payment & Post to Finance</button></div></div>`;
     slot.querySelector('#spp-clear-selection').onclick=()=>{UI.selected.clear();draw(E,container,classicRender);};
     slot.querySelector('#spp-save-payment').onclick=()=>savePayment(E,container,classicRender,selected,total);
   }
 
   async function savePayment(E,container,classicRender,selected,total){
+    const button=container.querySelector('#spp-save-payment');
+    if(button.disabled)return;
     const suppliers=Array.from(new Set(selected.map(p=>p.supplierName||'Supplier')));
     if(suppliers.length!==1){E.toast('Select payable lines from one supplier only');return;}
-    const amount=Number(container.querySelector('#spp-pay-amount').value)||0;
-    if(amount<=0){E.toast('Enter an amount greater than zero');return;}
-    if(amount>total+0.004){E.toast('Payment cannot exceed the selected balance');return;}
-    const button=container.querySelector('#spp-save-payment');
+    const amount=Number(container.querySelector('#spp-pay-amount').value);
+    if(!Number.isFinite(amount)||amount<=0||Math.abs(amount*100-Math.round(amount*100))>.00001){E.toast('Enter a positive amount with at most two decimal places');return;}
+    if(amount>total+.004){E.toast('Payment cannot exceed the selected balance');return;}
+    const date=container.querySelector('#spp-pay-date').value;
+    const account=container.querySelector('#spp-pay-account').value;
+    if(!date||!account){E.toast('Choose the payment date and source bank/account');return;}
+    button.dataset.requestId=button.dataset.requestId||crypto.randomUUID();
+    const payload={
+      requestId:button.dataset.requestId,payableIds:selected.map(p=>p.id),amount,date,account,
+      method:container.querySelector('#spp-pay-method').value,
+      reference:container.querySelector('#spp-pay-ref').value.trim(),
+      remarks:container.querySelector('#spp-pay-remarks').value.trim()
+    };
     button.disabled=true;button.textContent='Saving payment…';
     try{
-      let remaining=amount;
-      const applied=[];
-      const ordered=selected.slice().sort((a,b)=>String(a.paymentDueDate||'9999').localeCompare(String(b.paymentDueDate||'9999'))||String(a.batchLineNumber||0).localeCompare(String(b.batchLineNumber||0)));
-      for(const pay of ordered){
-        if(remaining<=0.004)break;
-        const appliedAmount=Math.min(remaining,balance(pay));
-        if(appliedAmount<=0)continue;
-        pay.amountPaid=(Number(pay.amountPaid)||0)+appliedAmount;
-        if(E.recomputePayableTotals)E.recomputePayableTotals(pay);
-        else{pay.remainingBalance=Math.max(0,(Number(pay.totalSupplierCost)||0)-pay.amountPaid);pay.paymentStatus=pay.remainingBalance<=.004?'Fully Paid':'Partially Paid';}
-        if(E.pushPayableAudit)E.pushPayableAudit(pay,`Bulk supplier payment applied — ${money(appliedAmount)}`);
-        await E.storageSet('payable:'+pay.id,pay);
-        applied.push({payableId:pay.id,quotationNumber:pay.referenceNumber||pay.quotationNumber||'',product:pay.productName||'',amount:appliedAmount});
-        remaining-=appliedAmount;
+      if(!E.supabaseClient)throw Error('Cloud connection required to record supplier payments');
+      const {data,error}=await E.supabaseClient.rpc('record_supplier_payment',{payload});
+      if(error)throw error;
+      if(!data?.payment||!data?.ledger)throw Error('Payment response incomplete. Refresh and check the payment history before retrying.');
+      E.state.supplierPayments=E.state.supplierPayments||[];
+      E.state.cashLedger=E.state.cashLedger||[];
+      if(!E.state.supplierPayments.some(p=>p.id===data.payment.id))E.state.supplierPayments.unshift(data.payment);
+      if(!E.state.cashLedger.some(e=>e.id===data.ledger.id))E.state.cashLedger.push(data.ledger);
+      for(const pay of data.payables||[]){
+        const i=E.state.payables.findIndex(p=>p.id===pay.id);
+        if(i<0)E.state.payables.push(pay);else E.state.payables[i]=pay;
       }
-      const paymentDate=container.querySelector('#spp-pay-date').value||today();
-      const reference=container.querySelector('#spp-pay-ref').value.trim();
-      const remarks=container.querySelector('#spp-pay-remarks').value.trim();
-      const payment={id:E.uid('sp'),supplier:suppliers[0],supplierCategory:category(selected[0]),paymentDate,batch:'Bulk Selected Lines',amountPaid:amount-remaining,method:container.querySelector('#spp-pay-method').value,account:container.querySelector('#spp-pay-account').value,referenceNumber:reference,relatedPayables:applied,remarks,createdAt:new Date().toISOString()};
-      E.state.supplierPayments.unshift(payment);
-      await E.storageSet('supplierPayment:'+payment.id,payment);
-      const ledger=await E.createLedgerEntry({date:paymentDate,transactionType:'Supplier Payment',source:'Supplier Payables — Bulk Selection',referenceNumber:reference,clientOrSupplier:suppliers[0],account:payment.account,cashIn:0,cashOut:payment.amountPaid,remarks:remarks||`Payment to ${suppliers[0]} for ${applied.length} selected payable line${applied.length===1?'':'s'}`});
-      payment.ledgerEntryId=ledger.id;
-      await E.storageSet('supplierPayment:'+payment.id,payment);
       UI.selected.clear();
-      E.toast(`Payment saved — ${money(payment.amountPaid)} posted to Finance once`);
+      E.toast('Supplier payment recorded — '+money(data.payment.amountPaid)+' from '+account);
       await renderPage(E,container,classicRender);
     }catch(err){
-      console.error('Bulk supplier payment failed',err);
-      E.toast('Payment could not be saved. No duplicate Finance entry was created.');
+      console.error('Supplier payment save failed',err);
+      E.toast(err.message||'Could not confirm payment. Retry the same payment to check its saved result.');
       button.disabled=false;button.textContent='Save Payment & Post to Finance';
     }
   }
