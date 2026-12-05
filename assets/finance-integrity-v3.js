@@ -218,6 +218,14 @@ function boot(){
     container.replaceChildren(marker);
     let refreshError=false;
     try{
+      const sync=window.__ecohubProfitFinanceSync;
+      if(sync&&E.supabaseClient){
+        const [quotes,ledger,payouts]=await Promise.all([
+          sync.readPrefix(E.supabaseClient,'quotation:'),sync.readPrefix(E.supabaseClient,'cashledger:'),sync.readPrefix(E.supabaseClient,'profit_payout:')
+        ]);
+        S.quotations=quotes;S.cashLedger=ledger;
+        E.financePayoutAudit=sync.audit(payouts,ledger);
+      }else{
       const [qkeys,lkeys]=await Promise.all([E.storageListKeys('quotation:'),E.storageListKeys('cashledger:')]);
       if((!qkeys.length&&S.quotations.length)||(!lkeys.length&&S.cashLedger.length))throw Error('Source records unavailable');
       const [quotes,ledger]=await Promise.all([
@@ -227,6 +235,7 @@ function boot(){
       if(quotes.some(row=>!row)||ledger.some(row=>!row))throw Error('Incomplete source records');
       S.quotations=quotes;
       S.cashLedger=ledger;
+      }
     }catch(error){refreshError=true;console.error('Finance refresh failed',error);}
     finally{refreshingFinance=false;}
     if(!marker.isConnected)return;
@@ -252,3 +261,4 @@ function boot(){
 }
 boot();
 })();
+
