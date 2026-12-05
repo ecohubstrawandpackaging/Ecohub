@@ -133,15 +133,29 @@ function openPayout(key){
 }
 function closePayout(){currentRecipient=null;$('payoutModal').classList.add('hidden')}
 async function confirmPayout(){
-  if(!currentRecipient||selectedMonth==='ALL')return;const amount=n($('payAmount').value),account=$('payAccount').value,date=$('payDate').value;
+  if(!currentRecipient||selectedMonth==='ALL'||$('payoutConfirm').disabled)return;const amount=n($('payAmount').value),account=$('payAccount').value,date=$('payDate').value;
   if(!date)return alert('Choose the payment date.');if(!account)return alert('Choose the source Finance account.');if(amount<=0)return alert('Enter a valid amount.');if(amount>currentRecipient.remaining+.005)return alert('Amount cannot exceed the remaining allocation.');
-  const b=$('payoutConfirm');b.disabled=true;b.textContent='Recording…';const createdAt=new Date().toISOString(),id=uid('pp'),ledgerId=uid('clpd'),reference=$('payReference').value.trim(),remarks=$('payRemarks').value.trim();
+  const details=JSON.stringify([selectedMonth,currentRecipient.key,amount,account,date,$('payReference').value.trim(),$('payRemarks').value.trim()]);
+  if(currentRecipient.submission&&currentRecipient.submission.details!==details)return alert('The previous save is unconfirmed. Keep the same payment details and retry, or refresh to check Payout History before starting a different payment.');
+  const b=$('payoutConfirm');b.disabled=true;b.textContent='Recording…';const submission=currentRecipient.submission||(currentRecipient.submission={createdAt:new Date().toISOString(),id:uid('pp'),ledgerId:uid('clpd'),details}),{createdAt,id,ledgerId}=submission,reference=$('payReference').value.trim(),remarks=$('payRemarks').value.trim();
   const isLancePayable=currentRecipient.key==='payables',isVehicle=currentRecipient.key==='vehicle_payable',isLiability=isLancePayable||isVehicle,liabilityKey=isLancePayable?'lance_founder_payable':isVehicle?'company_vehicle_payable':'',settlementMethod=account.startsWith('Partner -')?'partner_offset':'cash_transfer';
   const basis=current.auditView||current,payout={id,period:selectedMonth,beneficiaryKey:currentRecipient.key,beneficiaryName:currentRecipient.name,amount,date,account,referenceNumber:reference,remarks,ledgerEntryId:ledgerId,createdAt,liabilityKey,liabilityRepayment:isLiability,settlementMethod,calculationSnapshot:{renceSalary:basis.renceSalary||0,renceGross:basis.renceGross??basis.targets.rence,grossProfit:basis.gross,expenses:basis.expenseTotal,profitAfterExpenses:basis.afterExpenses,xanderCommission:basis.xander,profitAfterXander:basis.afterXanderPool,vehiclePayable:basis.vehiclePayable,profitAfterVehicle:basis.distributable,targetAllocation:currentRecipient.target}};
   const transactionType=isLancePayable?'Lance Payable Repayment':isVehicle?'Vehicle Payable Repayment':'Profit Distribution';
   const source=isLancePayable?'10% Profit Allocation — Lance Payable':isVehicle?'Fixed Monthly Allocation — Company Vehicle':'Profit Distribution — '+currentRecipient.name;
   const ledger={id:ledgerId,date,time:nowTime(),transactionType,source,referenceNumber:reference,clientOrSupplier:currentRecipient.name,account,cashIn:0,cashOut:amount,remarks:remarks||`${monthName(selectedMonth)} payment`,createdAt,recordedBy:'',history:[],profitPayoutId:id,profitPeriod:selectedMonth,liabilityKey,settlementMethod};
-  const {error}=await sb.from('ecohub_kv').upsert([{key:'profit_payout:'+id,value:payout},{key:'cashledger:'+ledgerId,value:ledger}],{onConflict:'key'});b.disabled=false;b.textContent='Confirm Distribution';if(error)return alert('Payment was not recorded: '+error.message);closePayout();await load();alert((isVehicle?'Vehicle payable repayment':isLancePayable?'Lance payable repayment':'Distribution')+' recorded and deducted from '+account+'.');
+  try{
+    const {error}=await sb.from('ecohub_kv').upsert([{key:'profit_payout:'+id,value:payout},{key:'cashledger:'+ledgerId,value:ledger}],{onConflict:'key'});
+    if(error)throw error;
+    closePayout();
+    window.__ecohubProfitFinanceSync?.notify();
+    const {data:confirmed,error:readError}=await sb.from('ecohub_kv').select('key,value').in('key',['profit_payout:'+id,'cashledger:'+ledgerId]);
+    const savedPayout=confirmed?.find(x=>x.key==='profit_payout:'+id)?.value,savedLedger=confirmed?.find(x=>x.key==='cashledger:'+ledgerId)?.value;
+    const verified=!readError&&savedPayout&&savedLedger&&savedPayout.ledgerEntryId===ledgerId&&savedLedger.profitPayoutId===id&&savedLedger.account===account&&savedLedger.date===date&&Math.abs(n(savedLedger.cashOut)-amount)<.005&&n(savedLedger.cashIn)===0;
+    await load();
+    alert(verified?((isVehicle?'Vehicle payable repayment':isLancePayable?'Lance payable repayment':'Distribution')+' saved. Finance cash-out verified: '+money(amount)+' from '+account+'.'):('Payout saved, but its Finance link could not be verified. Refresh Finance & Check Payouts before recording another payment.'));
+  }catch(error){
+    alert('Could not confirm the save: '+error.message+'. Retry this same payment to verify / save it using the same reference.');
+  }finally{b.disabled=false;b.textContent='Confirm Distribution';}
 }
 async function verifyInternal(session){if(!session?.user?.id)return false;const {data,error}=await sb.from('ecohub_internal_users').select('user_id').eq('user_id',session.user.id).maybeSingle();if(error)throw error;return !!data}
 let refreshingReport=false,reportRefreshTimer;
@@ -178,3 +192,4 @@ window.addEventListener('focus',queueReportRefresh);
 document.addEventListener('visibilitychange',queueReportRefresh);
 bootstrap();
 })();
+
