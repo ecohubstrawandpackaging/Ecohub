@@ -12,7 +12,7 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
 <div id="ecohub-loader"><div class="spin"></div><b>Loading EcoHub…</b><br><small>Connecting to the business system.</small></div>
 <script>
 (async()=>{
-    const BUILD='20261201-account-soa-pdf';
+    const BUILD='20261205-payout-sync';
   const box=document.getElementById('ecohub-loader');
   try{
     const paths=['assets/ecohub-v7-p01.txt', 'assets/ecohub-v7-p02.txt', 'assets/ecohub-v7-p03.txt', 'assets/ecohub-v7-p04.txt', 'assets/ecohub-v7-p05.txt', 'assets/ecohub-v7-p06.txt', 'assets/ecohub-v7-p07.txt', 'assets/ecohub-v7-p08.txt', 'assets/ecohub-v7-p09.txt'];
@@ -142,9 +142,11 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
     html += '<script src="assets/supplier-document-workflow-v1.js?v='+BUILD+'"><\/script>';
     html += '<script src="assets/receivables-v1.js?v='+BUILD+'"><\/script>';
     html += '<script src="assets/finance-soa-v1.js?v='+BUILD+'"><\/script>';
+    html += '<script src="assets/profit-finance-sync-v1.js?v='+BUILD+'"><\/script>';
     document.open();document.write(html);document.close();
   }catch(err){console.error(err);box.innerHTML=`<b>EcoHub failed to load.</b><br><small>${String(err.message||err)}</small>`;}
 })();
 </script>
 </body>
 </html>
+
