@@ -29,7 +29,7 @@ begin
   if jsonb_typeof(item->'quantityAdded') is distinct from 'number' or (item->>'quantityAdded')::numeric<=0 or trunc((item->>'quantityAdded')::numeric)<>(item->>'quantityAdded')::numeric then raise exception 'Cup quantity must be a positive whole number'; end if;
   if jsonb_typeof(item->'unitCost') is distinct from 'number' or (item->>'unitCost')::numeric<0 then raise exception 'Unit cost must be a nonnegative number'; end if;
   if coalesce(item->>'quantityReleased','0')::numeric<>0 then raise exception 'Imported counts must start with zero released quantity'; end if;
-  if coalesce(item->>'location','') not in ('Stock Room','Office','To Confirm') then raise exception 'Choose a valid stock location'; end if;
+  if coalesce(item->>'location','') not in ('Stock Room','Office','Stock Room + Office','To Confirm') then raise exception 'Choose a valid stock location'; end if;
   if coalesce(item->>'dateAdded','') !~ '^\d{4}-\d{2}-\d{2}$' then raise exception 'Count date is required'; end if;
   perform (item->>'dateAdded')::date;
   if (coalesce(item->>'cupSize','') in ('','Unspecified') or (item->>'unitCost')::numeric=0 or coalesce(item->>'productCode','')='' or item->>'location'='To Confirm') and item->>'needsReview' is distinct from 'true' then raise exception 'Incomplete rows must be flagged for review'; end if;
