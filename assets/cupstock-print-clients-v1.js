@@ -51,7 +51,12 @@ function purchaseFrequency(quotes,tracking,products){
    if(/screen|plate|charge|additional.*print|single.*print|one.side.*print/i.test(text)||/^print\s*\(cups\)$/i.test(item.category||p?.category||''))continue;
    if(printed(item,p)||(cupItem(item)&&linked.has(String(q.number)+'|'+String(item.id)))){
     const unit=String(item.unit||'Piece').toLowerCase();let pieces=n(item.qty);
-    if(unit==='box'){if(!(n(p?.piecesPerBox)>0))pieces=null;else pieces*=n(p.piecesPerBox);}
+    if(unit==='box'){
+     // Legacy quotation rows may retain a Box label while fulfillment quantities are pieces.
+     const operationalPieces=item._supplierPurchaseQty!=null||item._qtyFromInventory!=null||item._qtyToPurchase!=null;
+     if(yes(item.qtyInBoxes)&&n(p?.piecesPerBox)>0)pieces*=n(p.piecesPerBox);
+     else if(!operationalPieces)pieces=null;
+    }
     else if(!['piece','pieces','pc','pcs'].includes(unit))pieces=null;
     if(!clients.has(key))clients.set(key,{name,orders:new Map()});
     hasPrint=true;if(pieces===null)cups=null;else if(cups!==null)cups+=pieces;
@@ -71,9 +76,14 @@ function frequencySummary(orders,month=''){
  return {printing:printing.length,cups:printing.reduce((sum,o)=>sum+n(o.cups),0),unknown:printing.filter(o=>o.cups===null).length,other:rows.filter(o=>o.other).length,averageDays:dates.length>1?Math.round((dates.at(-1)-dates[0])/86400000/(dates.length-1)):null};
 }
 
-window.__ecohubPrintedClients={build,clientKey,accepted,printed,purchaseFrequency,frequencySummary};
+function rankClients(frequency,month='ALL',metric='cups',limit=10){
+ return [...frequency].map(([key,c])=>({key,name:c.name,...frequencySummary(c.orders,month==='ALL'?'':month)})).filter(c=>metric==='other'?c.other>0:c.printing>0).sort((a,b)=>b[metric]-a[metric]||b.printing-a.printing||a.name.localeCompare(b.name)).slice(0,limit||undefined);
+}
+function fallbackSpec(text){const oz=text.match(/(\d+)\s*oz/i),mm=text.match(/(?:M\s*|\b)(95|98)(?:\s*mm|\b)/i);return {cupSize:oz?oz[1]+'oz':'',diameterMm:mm?Number(mm[1]):0,cupType:/\bDW\b|double\s*wall/i.test(text)?'Double Wall':/\bY\s*[- ]?\s*(?:CUP|\d)/i.test(text)?'Y Cup':/\bU\s*[- ]?\s*(?:CUP|\d)/i.test(text)?'U Cup':/paper/i.test(text)?'Paper Cup':/pet|\d\s*mm|\bM\s*9[58]/i.test(text)?'Cold PET':''};}
+window.__ecohubPrintedClients={build,clientKey,accepted,printed,purchaseFrequency,frequencySummary,rankClients};
 let E,cached=null,inflight=null,search='',filter='restock',printingOnly=false,clientSearch='',restockOpen=false;
 const openShops=new Set();
+let rankingMonth='ALL',rankingMetric='cups',rankingLimit=10;
 let frequencyMonth=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'}).slice(0,7);
 const esc=v=>E.escapeHtml(String(v??''));
 async function read(prefix){
@@ -89,7 +99,7 @@ function addStock(container,g){
  const p=E.state.products.find(p=>p.code===g.productCode);field('cp-client',g.client);field('cp-desc',g.description+' with print');field('cp-size',g.spec.cupSize);field('cp-type',g.spec.cupType);field('cp-product',g.productCode);field('cp-print',g.client);field('cp-cost',g.records[0]?.unitCost||(p?E.productCostPerPiece(p):0));if(g.spec.cupType==='Cold PET'&&g.spec.cupSize==='16oz'&&[95,98].includes(g.spec.diameterMm))field('cp-cost',3.2);field('cp-qtyadd',0);field('cp-remarks','Enter actual received stock quantity. Printing order quantities are not automatically counted as physical stock.');container.querySelector('#cup-panel-slot')?.scrollIntoView?.({block:'start',behavior:'smooth'});
 }
 function draw(section,container,data){
- const roster=build({quotes:data.quotes,tracking:data.tracking,stocks:E.state.cupStock,products:E.state.products},window.__ecohubCupBulk.spec),clients=new Map();
+ const roster=build({quotes:data.quotes,tracking:data.tracking,stocks:E.state.cupStock,products:E.state.products},(window.__ecohubCupBulk?.spec||fallbackSpec)),clients=new Map();
  for(const row of roster){const key=clientKey(row.client);if(!clients.has(key))clients.set(key,{key,name:row.client,rows:[]});const client=clients.get(key);client.rows.push(row);if(row.records.length)client.name=row.client;}
  const shops=[...clients.values()].sort((a,b)=>a.name.localeCompare(b.name)),visibleShops=shops.filter(shop=>!clientSearch||rawKey(shop.name).includes(rawKey(clientSearch))||shop.key.includes(clientKey(clientSearch)));
  const rows=roster.filter(r=>(!search||rawKey(r.client+' '+r.description).includes(rawKey(search)))&&(!printingOnly||r.openOrders>0)&&(filter==='all'||filter==='restock'&&r.toRestock||filter==='none'&&r.stock<=0&&r.status!=='Review specification'||filter==='low'&&r.status==='Low stock'||filter==='stock'&&r.status==='In stock'));
@@ -102,6 +112,11 @@ function draw(section,container,data){
 
  function table(items,withClient=false){return '<div class="table-wrap"><table class="data"><thead><tr>'+(withClient?'<th>Shop</th>':'')+'<th>Cup Specification</th><th>Recorded Stock</th><th>Status</th><th>Open Printing Orders</th><th>Latest Printed Order</th><th></th></tr></thead><tbody>'+items.map(r=>'<tr>'+(withClient?'<td><b>'+esc(r.client)+'</b></td>':'')+'<td>'+esc(r.description)+'</td><td>'+r.stock.toLocaleString()+' pcs</td><td><span class="pill '+(r.toRestock?'orange':r.status==='In stock'?'green':'')+'">'+esc(r.status)+'</span></td><td>'+r.openOrders+'</td><td>'+esc(r.lastOrder||'—')+'<br>'+esc(r.lastReference)+'</td><td><button class="btn small" data-print-add="'+roster.indexOf(r)+'">Add / Restock Entry</button></td></tr>').join('')+(items.length?'':'<tr><td colspan="7">No matching cups.</td></tr>')+'</tbody></table></div>';}
  section.innerHTML='<h3>Printed Cup Clients</h3><p>Choose a shop name to view its cups and stock. Open Need to Restock when you want to review restocking.</p><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:12px"><b>'+shops.length+' shops</b><button class="btn small" data-print-refresh>Refresh Clients &amp; Stock</button><span data-print-status style="font-size:12px">Updated '+new Date(data.at).toLocaleString('en-PH',{timeZone:'Asia/Manila'})+'</span></div><div class="field"><label>Find a shop</label><input data-print-shop-search value="'+esc(clientSearch)+'" placeholder="Search shop name"></div><h4>List of Clients ('+visibleShops.length+')</h4><ul data-print-shop-list style="list-style:none;padding:0;margin:0 0 18px">'+visibleShops.map(shop=>'<li style="border-bottom:1px solid var(--line,#ddd)"><details data-print-shop="'+esc(shop.key)+'" '+(openShops.has(shop.key)?'open':'')+'><summary style="cursor:pointer;padding:12px 6px;font-weight:700">'+esc(shop.name)+'</summary><div style="padding:4px 6px 14px">'+frequencyPanel(shop)+table(shop.rows)+'</div></details></li>').join('')+(visibleShops.length?'':'<li>No matching shops.</li>')+'</ul><details data-print-restock '+(restockOpen?'open':'')+' style="border:1px solid var(--line,#ddd);border-radius:10px;padding:12px"><summary style="cursor:pointer;font-weight:800">Need to Restock / Verify ('+restock.length+' cup specifications) — click to open</summary><div style="margin-top:14px"><p>“No recorded stock” means there is no matching Cup Inventory entry yet. Verify the count before ordering. Low stock follows the saved reorder level.</p><div class="grid"><div class="field"><label>Client / cup</label><input data-print-client-search value="'+esc(search)+'" placeholder="Search restock list"></div><div class="field"><label>Stock status</label><select data-print-client-filter>'+[['restock','To Restock / Verify'],['none','Walang Stock / No Recorded Stock'],['low','Low Stock'],['stock','In Stock'],['all','All Cup Specifications']].map(([value,label])=>'<option value="'+value+'" '+(filter===value?'selected':'')+'>'+label+'</option>').join('')+'</select></div><div class="field"><label><input type="checkbox" data-print-open '+(printingOnly?'checked':'')+'> With open printing orders</label></div></div><p>'+rows.length+' matching cup specifications</p>'+table(rows,true)+'</div></details>';
+ const ranking=document.createElement('section');ranking.className='card';ranking.dataset.printRanking='1';
+ const months=[...new Set([...frequency.values()].flatMap(c=>c.orders.map(o=>o.month)))].sort().reverse(),leaders=rankClients(frequency,rankingMonth,rankingMetric,rankingLimit);
+ ranking.innerHTML='<h3>Top Clients — Actual Orders</h3><div class="grid"><div class="field"><label>Period</label><select data-rank-month><option value="ALL">Overall / All Months</option>'+months.map(m=>'<option '+(m===rankingMonth?'selected':'')+'>'+m+'</option>').join('')+'</select></div><div class="field"><label>Rank by</label><select data-rank-metric>'+[['cups','Printed cup pieces'],['printing','Printed cup order frequency'],['other','Packaging / straw order frequency']].map(([v,label])=>'<option value="'+v+'" '+(v===rankingMetric?'selected':'')+'>'+label+'</option>').join('')+'</select></div><div class="field"><label>Show</label><select data-rank-limit><option value="10">Top 10</option><option value="0" '+(!rankingLimit?'selected':'')+'>All Clients</option></select></div></div><p>Delivered / Completed orders only. Each quotation counts once in each applicable category. Cup pieces use operational piece quantities. Ambiguous units are flagged for verification.</p><div class="table-wrap"><table class="data"><thead><tr><th>Rank</th><th>Shop Name</th><th>Printed Cup Orders</th><th>Printed Cup Pieces</th><th>Packaging / Straw Orders</th></tr></thead><tbody>'+leaders.map((c,i)=>'<tr><td>'+ (i+1)+'</td><td><b>'+esc(c.name)+'</b></td><td>'+c.printing+'</td><td>'+c.cups.toLocaleString()+(c.unknown?' + quantity to verify':'')+'</td><td>'+c.other+'</td></tr>').join('')+(leaders.length?'':'<tr><td colspan="5">No fulfilled orders for this selection.</td></tr>')+'</tbody></table></div>';
+ section.querySelector('h3').after(ranking);ranking.querySelector('[data-rank-month]').value=rankingMonth;
+ ranking.querySelector('[data-rank-month]').onchange=e=>{rankingMonth=e.target.value;draw(section,container,data);};ranking.querySelector('[data-rank-metric]').onchange=e=>{rankingMetric=e.target.value;draw(section,container,data);};ranking.querySelector('[data-rank-limit]').onchange=e=>{rankingLimit=Number(e.target.value);draw(section,container,data);};
  const period=document.createElement('div');period.className='field';period.innerHTML='<label>Purchase frequency month</label><input data-frequency-month type="month" value="'+esc(frequencyMonth)+'"><p style="font-size:12px">Frequency counts Delivered / Completed quotations once per category. Printed cup pieces exclude packaging, straw and printing fees. A mixed order appears once in each relevant category. Dates use delivery date, then completion date, then order date when neither is recorded. Stock receipts and open quotations do not count as client purchases.</p>';section.querySelector('[data-print-shop-list]').before(period);
  section.querySelector('[data-frequency-month]').onchange=e=>{if(e.target.value)frequencyMonth=e.target.value;draw(section,container,data);};
  section.querySelector('[data-print-shop-search]').oninput=e=>{clientSearch=e.target.value;const position=e.target.selectionStart;draw(section,container,data);const input=section.querySelector('[data-print-shop-search]');input.focus();try{input.setSelectionRange(position,position);}catch(_){}};
@@ -114,13 +129,19 @@ function draw(section,container,data){
  section.querySelector('[data-print-refresh]').onclick=async event=>{event.target.disabled=true;try{const [data,stocks]=await Promise.all([sources(true),read('cupstock:')]);E.state.cupStock=stocks;E.state.quotations=data.quotes;E.renderCupStock(container);}catch(error){section.querySelector('[data-print-status]').textContent='Could not refresh: '+error.message;event.target.disabled=false;}};
 }
 function boot(){
- E=window.__ecohub;if(!E?.cupBulkInstalled||!window.__ecohubCupBulk){setTimeout(boot,150);return;}
+ E=window.__ecohub;if(!E?.renderCupStock){setTimeout(boot,150);return;}
  if(E.printedCupClientsInstalled)return;E.printedCupClientsInstalled=true;
- const base=E.renderCupStock;E.renderCupStock=function(container){
-  base(container);const section=document.createElement('section');section.className='card';section.dataset.printedCupClients='1';section.innerHTML='<h3>Printed Cup Clients &amp; Restock Tracker</h3><p>Reading printing clients…</p>';container.querySelector('.kpi-grid')?.after(section);
-  sources().then(data=>{if(section.isConnected)draw(section,container,data);}).catch(error=>{if(section.isConnected)section.querySelector('p').textContent='Could not read printing clients: '+error.message;});
- };
+ function attach(container){
+  if(!container||container.querySelector('[data-printed-cup-clients]'))return;
+  const section=document.createElement('section');section.className='card';section.dataset.printedCupClients='1';
+  const top=container.querySelector('.topbar');if(top)top.after(section);else container.prepend(section);
+  const loaded={quotes:E.state.quotations||[],tracking:[],at:Date.now()};
+  try{draw(section,container,cached||loaded);}catch(error){section.innerHTML='<h3>Printed Cup Clients</h3><p>'+esc(error.message)+'</p>';}
+  sources().then(data=>{if(section.isConnected)draw(section,container,data);}).catch(error=>{if(section.isConnected){const status=section.querySelector('[data-print-status]');if(status)status.textContent='Showing loaded records. Refresh Clients & Stock to retry the live refresh.';}});
+ }
+ const base=E.renderCupStock;E.renderCupStock=function(container){const result=base(container);attach(container);return result;};
+ function ensureVisible(){if(typeof document==='undefined'||!document)return;const container=document.getElementById('main-content');if(/Cup Stock Inventory/i.test(container?.querySelector('h2')?.textContent||''))attach(container);}
+ const observer=new MutationObserver(ensureVisible);observer.observe(document.documentElement,{childList:true,subtree:true});ensureVisible();
 }
 boot();
 })();
-
