@@ -39,9 +39,42 @@ function build({quotes=[],tracking=[],stocks=[],products=[]},specParser){
  }
  return [...groups.values()].map(g=>{const complete=!!g.spec.cupType&&!!g.spec.cupSize;g.openOrders=[...g.orders.values()].filter(x=>x.active).length;g.status=!complete?'Review specification':!g.records.length?'No recorded stock':g.stock<=0?'No stock':g.stock<=g.reorder?'Low stock':'In stock';g.toRestock=complete&&g.stock<=g.reorder;return g;}).sort((a,b)=>Number(b.toRestock)-Number(a.toRestock)||a.client.localeCompare(b.client)||a.description.localeCompare(b.description));
 }
-window.__ecohubPrintedClients={build,clientKey,accepted,printed};
+function purchaseFrequency(quotes,tracking,products){
+ const clients=new Map(),pm=new Map(products.map(p=>[p.code,p])),linked=new Set(tracking.filter(t=>!yes(t.removed)&&!yes(t.cancelled)).map(t=>String(t.quotationNumber)+'|'+String(t.itemId)));
+ for(const q of quotes){
+  if(!accepted(q)||!/^(delivered|completed)$/i.test(q.orderStatus||''))continue;
+  const name=q.company||q.customer||q.clientName||'',key=clientKey(name);if(!key)continue;
+  let cups=0,hasPrint=false,hasOther=false;
+  for(const item of q.items||[]){
+   if(n(item.qty)<=0||yes(item.isService))continue;
+   const p=pm.get(item.code),text=[item.name,item.description,p?.name].join(' ');
+   if(/screen|plate|charge|additional.*print|single.*print|one.side.*print/i.test(text)||/^print\s*\(cups\)$/i.test(item.category||p?.category||''))continue;
+   if(printed(item,p)||(cupItem(item)&&linked.has(String(q.number)+'|'+String(item.id)))){
+    const unit=String(item.unit||'Piece').toLowerCase();let pieces=n(item.qty);
+    if(unit==='box'){if(!(n(p?.piecesPerBox)>0))pieces=null;else pieces*=n(p.piecesPerBox);}
+    else if(!['piece','pieces','pc','pcs'].includes(unit))pieces=null;
+    if(!clients.has(key))clients.set(key,{name,orders:new Map()});
+    hasPrint=true;if(pieces===null)cups=null;else if(cups!==null)cups+=pieces;
+   }else if(p||item.code||item.name)hasOther=true;
+  }
+  if(!hasPrint&&!hasOther)continue;
+  if(!clients.has(key))clients.set(key,{name,orders:new Map()});
+  const date=String(q.deliveredDate||q.completedDate||q.date||'').slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date+'T00:00:00Z')))continue;
+  clients.get(key).orders.set(String(q.number||q.id),{date,month:date.slice(0,7),printing:hasPrint,other:hasOther,cups,reference:q.number,fallback:!q.deliveredDate&&!q.completedDate});
+ }
+ for(const client of clients.values())client.orders=[...client.orders.values()].sort((a,b)=>a.date.localeCompare(b.date));
+ return clients;
+}
+function frequencySummary(orders,month=''){
+ const rows=orders.filter(o=>!month||o.month===month),printing=rows.filter(o=>o.printing),dates=printing.map(o=>Date.parse(o.date+'T00:00:00Z'));
+ return {printing:printing.length,cups:printing.reduce((sum,o)=>sum+n(o.cups),0),unknown:printing.filter(o=>o.cups===null).length,other:rows.filter(o=>o.other).length,averageDays:dates.length>1?Math.round((dates.at(-1)-dates[0])/86400000/(dates.length-1)):null};
+}
+
+window.__ecohubPrintedClients={build,clientKey,accepted,printed,purchaseFrequency,frequencySummary};
 let E,cached=null,inflight=null,search='',filter='restock',printingOnly=false,clientSearch='',restockOpen=false;
 const openShops=new Set();
+let frequencyMonth=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'}).slice(0,7);
 const esc=v=>E.escapeHtml(String(v??''));
 async function read(prefix){
  const rows=[];for(let from=0;;from+=300){const {data,error}=await E.supabaseClient.from('ecohub_kv').select('key,value').like('key',prefix+'%').order('key').range(from,from+299);if(error)throw error;if(!Array.isArray(data)||data.some(x=>!x.value))throw Error('Incomplete printing records');rows.push(...data.map(x=>x.value));if(data.length<300)return rows;}
@@ -61,8 +94,16 @@ function draw(section,container,data){
  const shops=[...clients.values()].sort((a,b)=>a.name.localeCompare(b.name)),visibleShops=shops.filter(shop=>!clientSearch||rawKey(shop.name).includes(rawKey(clientSearch))||shop.key.includes(clientKey(clientSearch)));
  const rows=roster.filter(r=>(!search||rawKey(r.client+' '+r.description).includes(rawKey(search)))&&(!printingOnly||r.openOrders>0)&&(filter==='all'||filter==='restock'&&r.toRestock||filter==='none'&&r.stock<=0&&r.status!=='Review specification'||filter==='low'&&r.status==='Low stock'||filter==='stock'&&r.status==='In stock'));
  const restock=roster.filter(r=>r.toRestock);
+ const frequency=purchaseFrequency(data.quotes,data.tracking,E.state.products);
+ function frequencyPanel(shop){
+  const orders=frequency.get(shop.key)?.orders||[],current=frequencySummary(orders,frequencyMonth),overall=frequencySummary(orders),months=[...new Set(orders.map(o=>o.month))].sort().reverse();
+  return '<div style="padding:12px;border:1px solid var(--line,#ddd);border-radius:8px;margin-bottom:10px"><h4>Purchase Frequency — '+esc(frequencyMonth)+'</h4><p><b>This month:</b> Printed cups: '+current.printing+' orders · '+current.cups.toLocaleString()+' known pcs'+(current.unknown?' · '+current.unknown+' orders need unit conversion':'')+' | Packaging / straw: '+current.other+' orders</p><p><b>Overall:</b> Printed cups: '+overall.printing+' orders · '+overall.cups.toLocaleString()+' known pcs'+(overall.unknown?' · '+overall.unknown+' orders need unit conversion':'')+' | Packaging / straw: '+overall.other+' orders</p><p>Average gap between printed cup orders: '+(overall.averageDays===null?'Not enough fulfilled orders':overall.averageDays+' days')+'</p><details><summary>Monthly breakdown</summary><div class="table-wrap"><table class="data"><thead><tr><th>Month</th><th>Printed Cup Orders</th><th>Known Cup Pieces</th><th>Packaging / Straw Orders</th></tr></thead><tbody>'+months.map(month=>{const x=frequencySummary(orders,month);return '<tr><td>'+month+'</td><td>'+x.printing+'</td><td>'+x.cups.toLocaleString()+(x.unknown?' + quantity to verify':'')+'</td><td>'+x.other+'</td></tr>';}).join('')+'</tbody></table></div></details></div>';
+ }
+
  function table(items,withClient=false){return '<div class="table-wrap"><table class="data"><thead><tr>'+(withClient?'<th>Shop</th>':'')+'<th>Cup Specification</th><th>Recorded Stock</th><th>Status</th><th>Open Printing Orders</th><th>Latest Printed Order</th><th></th></tr></thead><tbody>'+items.map(r=>'<tr>'+(withClient?'<td><b>'+esc(r.client)+'</b></td>':'')+'<td>'+esc(r.description)+'</td><td>'+r.stock.toLocaleString()+' pcs</td><td><span class="pill '+(r.toRestock?'orange':r.status==='In stock'?'green':'')+'">'+esc(r.status)+'</span></td><td>'+r.openOrders+'</td><td>'+esc(r.lastOrder||'—')+'<br>'+esc(r.lastReference)+'</td><td><button class="btn small" data-print-add="'+roster.indexOf(r)+'">Add / Restock Entry</button></td></tr>').join('')+(items.length?'':'<tr><td colspan="7">No matching cups.</td></tr>')+'</tbody></table></div>';}
- section.innerHTML='<h3>Printed Cup Clients</h3><p>Choose a shop name to view its cups and stock. Open Need to Restock when you want to review restocking.</p><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:12px"><b>'+shops.length+' shops</b><button class="btn small" data-print-refresh>Refresh Clients &amp; Stock</button><span data-print-status style="font-size:12px">Updated '+new Date(data.at).toLocaleString('en-PH',{timeZone:'Asia/Manila'})+'</span></div><div class="field"><label>Find a shop</label><input data-print-shop-search value="'+esc(clientSearch)+'" placeholder="Search shop name"></div><h4>List of Clients ('+visibleShops.length+')</h4><ul data-print-shop-list style="list-style:none;padding:0;margin:0 0 18px">'+visibleShops.map(shop=>'<li style="border-bottom:1px solid var(--line,#ddd)"><details data-print-shop="'+esc(shop.key)+'" '+(openShops.has(shop.key)?'open':'')+'><summary style="cursor:pointer;padding:12px 6px;font-weight:700">'+esc(shop.name)+'</summary><div style="padding:4px 6px 14px">'+table(shop.rows)+'</div></details></li>').join('')+(visibleShops.length?'':'<li>No matching shops.</li>')+'</ul><details data-print-restock '+(restockOpen?'open':'')+' style="border:1px solid var(--line,#ddd);border-radius:10px;padding:12px"><summary style="cursor:pointer;font-weight:800">Need to Restock / Verify ('+restock.length+' cup specifications) — click to open</summary><div style="margin-top:14px"><p>“No recorded stock” means there is no matching Cup Inventory entry yet. Verify the count before ordering. Low stock follows the saved reorder level.</p><div class="grid"><div class="field"><label>Client / cup</label><input data-print-client-search value="'+esc(search)+'" placeholder="Search restock list"></div><div class="field"><label>Stock status</label><select data-print-client-filter>'+[['restock','To Restock / Verify'],['none','Walang Stock / No Recorded Stock'],['low','Low Stock'],['stock','In Stock'],['all','All Cup Specifications']].map(([value,label])=>'<option value="'+value+'" '+(filter===value?'selected':'')+'>'+label+'</option>').join('')+'</select></div><div class="field"><label><input type="checkbox" data-print-open '+(printingOnly?'checked':'')+'> With open printing orders</label></div></div><p>'+rows.length+' matching cup specifications</p>'+table(rows,true)+'</div></details>';
+ section.innerHTML='<h3>Printed Cup Clients</h3><p>Choose a shop name to view its cups and stock. Open Need to Restock when you want to review restocking.</p><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:12px"><b>'+shops.length+' shops</b><button class="btn small" data-print-refresh>Refresh Clients &amp; Stock</button><span data-print-status style="font-size:12px">Updated '+new Date(data.at).toLocaleString('en-PH',{timeZone:'Asia/Manila'})+'</span></div><div class="field"><label>Find a shop</label><input data-print-shop-search value="'+esc(clientSearch)+'" placeholder="Search shop name"></div><h4>List of Clients ('+visibleShops.length+')</h4><ul data-print-shop-list style="list-style:none;padding:0;margin:0 0 18px">'+visibleShops.map(shop=>'<li style="border-bottom:1px solid var(--line,#ddd)"><details data-print-shop="'+esc(shop.key)+'" '+(openShops.has(shop.key)?'open':'')+'><summary style="cursor:pointer;padding:12px 6px;font-weight:700">'+esc(shop.name)+'</summary><div style="padding:4px 6px 14px">'+frequencyPanel(shop)+table(shop.rows)+'</div></details></li>').join('')+(visibleShops.length?'':'<li>No matching shops.</li>')+'</ul><details data-print-restock '+(restockOpen?'open':'')+' style="border:1px solid var(--line,#ddd);border-radius:10px;padding:12px"><summary style="cursor:pointer;font-weight:800">Need to Restock / Verify ('+restock.length+' cup specifications) — click to open</summary><div style="margin-top:14px"><p>“No recorded stock” means there is no matching Cup Inventory entry yet. Verify the count before ordering. Low stock follows the saved reorder level.</p><div class="grid"><div class="field"><label>Client / cup</label><input data-print-client-search value="'+esc(search)+'" placeholder="Search restock list"></div><div class="field"><label>Stock status</label><select data-print-client-filter>'+[['restock','To Restock / Verify'],['none','Walang Stock / No Recorded Stock'],['low','Low Stock'],['stock','In Stock'],['all','All Cup Specifications']].map(([value,label])=>'<option value="'+value+'" '+(filter===value?'selected':'')+'>'+label+'</option>').join('')+'</select></div><div class="field"><label><input type="checkbox" data-print-open '+(printingOnly?'checked':'')+'> With open printing orders</label></div></div><p>'+rows.length+' matching cup specifications</p>'+table(rows,true)+'</div></details>';
+ const period=document.createElement('div');period.className='field';period.innerHTML='<label>Purchase frequency month</label><input data-frequency-month type="month" value="'+esc(frequencyMonth)+'"><p style="font-size:12px">Frequency counts Delivered / Completed quotations once per category. Printed cup pieces exclude packaging, straw and printing fees. A mixed order appears once in each relevant category. Dates use delivery date, then completion date, then order date when neither is recorded. Stock receipts and open quotations do not count as client purchases.</p>';section.querySelector('[data-print-shop-list]').before(period);
+ section.querySelector('[data-frequency-month]').onchange=e=>{if(e.target.value)frequencyMonth=e.target.value;draw(section,container,data);};
  section.querySelector('[data-print-shop-search]').oninput=e=>{clientSearch=e.target.value;const position=e.target.selectionStart;draw(section,container,data);const input=section.querySelector('[data-print-shop-search]');input.focus();try{input.setSelectionRange(position,position);}catch(_){}};
  section.querySelectorAll('[data-print-shop]').forEach(details=>details.ontoggle=()=>{if(details.open)openShops.add(details.dataset.printShop);else openShops.delete(details.dataset.printShop);});
  section.querySelector('[data-print-restock]').ontoggle=e=>{restockOpen=e.target.open;};
@@ -82,3 +123,4 @@ function boot(){
 }
 boot();
 })();
+
