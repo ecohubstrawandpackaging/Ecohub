@@ -12,7 +12,7 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
 <div id="ecohub-loader"><div class="spin"></div><b>Loading EcoHub…</b><br><small>Connecting to the business system.</small></div>
 <script>
 (async()=>{
-    const BUILD='20261216-quick-paste-fix';
+    const BUILD='20261218-client-identity';
   const box=document.getElementById('ecohub-loader');
   try{
     const paths=['assets/ecohub-v7-p01.txt', 'assets/ecohub-v7-p02.txt', 'assets/ecohub-v7-p03.txt', 'assets/ecohub-v7-p04.txt', 'assets/ecohub-v7-p05.txt', 'assets/ecohub-v7-p06.txt', 'assets/ecohub-v7-p07.txt', 'assets/ecohub-v7-p08.txt', 'assets/ecohub-v7-p09.txt'];
@@ -39,6 +39,8 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
     html=window.__quotationDiscounts.patch(html);
     await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='assets/quotation-quick-paste-v1.js?v='+BUILD;s.onload=resolve;s.onerror=()=>reject(Error('Could not load Quick Quotation tools'));document.head.appendChild(s);});
     html=window.__quickQuotes.patch(html);
+    await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='assets/client-identity-v1.js?v='+BUILD;s.onload=resolve;s.onerror=()=>reject(Error('Could not load client history tools'));document.head.appendChild(s);});
+    html=window.__clientIdentity.patch(html);
     const coreFix=`<script>(function(){'use strict';
       const BUILD='${BUILD}';
       function money(v){return '₱'+(Number(v)||0).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});}
