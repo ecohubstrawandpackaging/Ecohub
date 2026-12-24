@@ -6,9 +6,42 @@ const active=['For Production','Ongoing Production','For Quality Check','Ready f
 const printed=it=>!(/bag|screen|plate|delivery|straw/i.test(it.name||it.description||'')&&!/cup/i.test(it.name||it.description||''))&&(/printed cups|print \(cups\)/i.test(it.category||'')||(/cup/i.test(it.name||it.description||'')&&/print/i.test(it.name||it.description||'')));
 const cancelled=q=>q.orderStatus==='Cancelled'||['Cancelled','Rejected'].includes(q.quotationStatus);
 const digest=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',typeof text==='string'?new TextEncoder().encode(text):text))).map(v=>v.toString(16).padStart(2,'0')).join('');
+const supplierGroups={PACKAGING:'Packaging Supplier',STRAW:'Straw Supplier',PRINTING:'Printed Cups Supplier'};
+const legacyGroups={'06a03fe826cf491051a347d0d80da6bdf9b7bc74ae0b571679f65b39702f8944':'PACKAGING','7d2a2bffa3ae37f68caac37adf0cdbebf3d23bbe3b9d71a8192018b939e172ec':'STRAW','932476ea6c23b3c22772db1cd7bbbc0144eaa2ffa7bac4b2acb540dc2932fb7a':'PRINTING'};
+let selectedSupplier='PACKAGING';
+function supplierGroup(r){return r.supplierGroup||legacyGroups[r.sourceId||r.id]||(/noel|printing|printed cups/i.test(r.supplier||r.supplierName||'')?'PRINTING':/straw/i.test(r.supplier||r.supplierName||'')?'STRAW':r.sourceType==='Printing Tracker'?'PRINTING':r.supplierCategory||'PACKAGING');}
+const refKey=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+function isoDate(s){const m=String(s||'').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);if(m){const x=m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');return Number(m[1])<=12&&Number(m[2])<=31?x:'';}return /^\d{4}-\d{2}-\d{2}$/.test(s||'')?s:'';}
+function tracker(text){
+ if(!/order\s*date/i.test(text)||!/due/i.test(text)||!/amount/i.test(text))return null;
+ let section='NON-PRINTED';const entries=[];
+ for(const line of text.split('\n')){
+  if(/^\s*NON[ -]?PRINTED\s*$/i.test(line))section='NON-PRINTED';else if(/^\s*CUPS\s*$/i.test(line))section='CUPS';
+  const m=line.match(/(\d{1,2}\/\d{1,2}\/\d{4})\s+(?:₱|PHP|P)?\s*([\d,]+\.\d{2})\s+(\d{1,2}\/\d{1,2}\/\d{4})(.*)/i);if(!m)continue;
+  const date=isoDate(m[1]),due=isoDate(m[3]),amount=Number(m[2].replace(/,/g,'')),isPaid=/\[PAID-RED\]|\bPAID\b|CLEARED/i.test(line)&&!(/\bUNPAID\b/i.test(line));
+  if(!date||!due||!Number.isFinite(amount))continue;
+  entries.push({reference:'TRACKER-'+section+'-'+date,date,due,name:section+' purchase — '+date,amount,paid:isPaid||amount===0,ambiguous:false});
+ }
+ const counts=new Map();for(const r of entries)counts.set(r.reference,(counts.get(r.reference)||0)+1);
+ entries.forEach(r=>r.ambiguous=counts.get(r.reference)>1&&!r.paid);
+ return entries.length?entries:null;
+}
+function statementEntries(text){const s=statement(text);return s?s.rows.map(r=>({reference:r.sheet||r.reference,date:isoDate(r.date),due:'',name:r.reference+(r.sheet!==r.reference?' / Sheet '+r.sheet:'')+' — '+r.client,amount:r.balance,paid:r.balance===0,sourceTotal:r.total,sourcePaid:r.paid,ambiguous:false})):null;}
+function existingRefs(group,docs,payables){const refs=new Set();
+ for(const p of payables)if(supplierGroup(p)===group&&p.referenceNumber)refs.add(refKey(p.referenceNumber));
+ for(const d of docs)if(supplierGroup(d)===group){
+  if(!d.importEntries&& !d.statementSummary)refs.add(refKey(d.reference));
+  for(const r of d.importEntries||[])refs.add(refKey(r.reference));
+  for(const r of d.statementSummary?.references||[])refs.add(refKey(r.sheet||r.reference));
+  for(const l of d.lines||[]){const m=l.name?.match(/^(TRACKER-[A-Z-]+-\d{4}-\d{2}-\d{2}|\d{7,}|CI-\d+)/i);if(m)refs.add(refKey((l.name.match(/\/ Sheet (CI-\d+)/i)||[])[1]||m[1]));}
+ }
+ return refs;
+}
+function classifyEntries(entries,group,docs,payables){const known=existingRefs(group,docs,payables),seen=new Set();return entries.map(r=>{const key=refKey(r.reference);const status=r.paid?'Paid / excluded':r.ambiguous?'Needs unique reference':known.has(key)||seen.has(key)?'Already recorded':'New payable';seen.add(key);return {...r,status};});}
+function redBand(canvas,y,height){const ctx=canvas.getContext('2d',{willReadFrequently:true}),top=Math.max(0,Math.floor(y)),h=Math.min(canvas.height-top,Math.max(1,Math.ceil(height)));if(h<=0)return false;const data=ctx.getImageData(0,top,canvas.width,h).data;let red=0;for(let i=0;i<data.length;i+=4)if(data[i]>160&&data[i]>data[i+1]*1.5&&data[i]>data[i+2]*1.5&&data[i]-data[i+1]>65)red++;return red/(canvas.width*h)>.005;}
 let E,rows=[],tab='documents',container,request=0;
 async function save(key,value){if(!await E.storageSet(key,value))throw Error('Save failed. Please retry before leaving this page.');}
-async function list(prefix){const keys=await E.storageListKeys(prefix),out=[];for(let i=0;i<keys.length;i+=25)out.push(...await Promise.all(keys.slice(i,i+25).map(k=>E.storageGet(k))));return out.filter(Boolean);}
+async function list(prefix){if(E.supabaseClient){const out=[];for(let i=0;;i+=500){const {data,error}=await E.supabaseClient.from('ecohub_kv').select('key,value').like('key',prefix+'%').order('key').range(i,i+499);if(error)throw error;out.push(...data.map(r=>r.value));if(data.length<500)break;}return out;}const keys=await E.storageListKeys(prefix),out=[];for(let i=0;i<keys.length;i+=25)out.push(...await Promise.all(keys.slice(i,i+25).map(k=>E.storageGet(k))));return out.filter(Boolean);}
 async function payable(r){
  const key='payable:'+r.payableId,old=await E.storageGet(key);
  const live=!E.state.settings.supplierDocumentsOnly&&r.production&&!r.removed&&!r.cancelled&&!r.needsQuantityReview&&(!r.historicalAtReset||r.reactivated);
@@ -32,9 +65,9 @@ async function sync(q){
 function input(label,id,value='',type='text'){return '<label style="display:grid;gap:5px">'+label+'<input id="'+id+'" type="'+type+'" value="'+esc(value)+'" '+(type==='number'?'min="0" step="0.01"':'')+'></label>';}
 async function page(c){container=c;const token=++request;c.innerHTML='<div class="card">Loading supplier records…</div>';try{rows=await list('printingtracker:');if(token!==request||!c.isConnected)return;render(c);}catch(e){c.textContent=e.message;}}
 function render(c){
- c.innerHTML='<div class="topbar"><div><p class="eyebrow">Supplier Payables</p><h2>Supplier Documents & Printing</h2></div><button class="btn" id="sw-refresh">Refresh</button></div><div class="actions"><button class="btn" id="sw-docs">Supplier PDF / Photo</button><button class="btn" id="sw-print">Printing Tracker</button><button class="btn" id="sw-pay">Payables & Payments</button></div><p>Current payables follow supplier documents. Review their references, due dates and unpaid balances before payment.</p><div id="sw-body"></div>';
- c.querySelector('#sw-refresh').onclick=()=>page(c);c.querySelector('#sw-docs').onclick=()=>{tab='documents';render(c)};c.querySelector('#sw-print').onclick=()=>{tab='printing';render(c)};c.querySelector('#sw-pay').onclick=()=>E.supplierWorkflowClassic(c);
- if(tab==='printing')renderPrinting(c.querySelector('#sw-body'));else {renderUpload(c.querySelector('#sw-body'));documentHistory(c.querySelector('#sw-body'));}
+ c.innerHTML='<div class="topbar"><div><p class="eyebrow">Supplier Payables</p><h2>Supplier Payables</h2></div><button class="btn" id="sw-refresh">Refresh</button></div><label style="display:grid;gap:6px;max-width:360px;margin-bottom:16px">Supplier<select id="sw-supplier-group">'+Object.entries(supplierGroups).map(([id,name])=>'<option value="'+id+'" '+(id===selectedSupplier?'selected':'')+'>'+esc(name)+'</option>').join('')+'</select></label><div class="actions"><button class="btn" id="sw-docs">Supplier PDF / Photo</button><button class="btn" id="sw-print">Printing Tracker</button><button class="btn" id="sw-pay">Payables & Payments</button></div><p>Current payables follow supplier documents. Review their references, due dates and unpaid balances before payment.</p><div id="sw-body"></div>';
+ c.querySelector('#sw-refresh').onclick=()=>page(c);c.querySelector('#sw-docs').onclick=()=>{tab='documents';render(c)};c.querySelector('#sw-print').onclick=()=>{tab='printing';render(c)};c.querySelector('#sw-pay').onclick=()=>{tab='payments';render(c)};c.querySelector('#sw-supplier-group').onchange=e=>{selectedSupplier=e.target.value;tab='documents';render(c);};
+ if(tab==='printing')renderPrinting(c.querySelector('#sw-body'));else {if(tab!=='payments')renderUpload(c.querySelector('#sw-body'));renderSupplierHistory(c.querySelector('#sw-body'));}
 }
 function documentBalance(p){
  const total=Number(p.totalSupplierCost)||0,paid=Number(p.amountPaid)||0;
@@ -66,7 +99,7 @@ function renderDocumentPayment(h,model,c){
  const slot=h.querySelector('[data-document-payment-panel]');
  const open=linked.filter(p=>documentBalance(p)>.004).sort((a,b)=>String(a.paymentDueDate||'9999').localeCompare(String(b.paymentDueDate||'9999')));
  const ids=new Set(linked.map(p=>p.id));
- const history=(E.state.supplierPayments||[]).map(payment=>({payment,amount:(payment.relatedPayables||[]).filter(p=>ids.has(p.payableId)).reduce((sum,p)=>sum+(Number(p.amount)||0),0)})).filter(x=>x.amount>0);
+ const history=supplierPaymentHistory(linked,E.state.supplierPayments||[]);
  const accounts=E.state.settings.cashAccounts||[],methods=E.state.settings.paymentMethods||['Bank Transfer','Cash'];
  slot.innerHTML='<div style="border-top:1px solid var(--line);margin-top:18px;padding-top:16px"><h3>'+esc(d.reference)+' — Payments</h3>'+
   (open.length?'<form data-document-pay-form><div class="table-wrap"><table class="data"><thead><tr><th>Select</th><th>Reference / DR</th><th>Due Date</th><th>Paid</th><th>Remaining</th></tr></thead><tbody>'+open.map(p=>'<tr><td><input type="checkbox" name="payable" value="'+esc(p.id)+'" checked aria-label="Select '+esc(p.referenceNumber||p.productName||p.id)+'"></td><td>'+esc(p.referenceNumber||p.productName||p.id)+'</td><td>'+esc(p.paymentDueDate||'Not set')+'</td><td>'+money(p.amountPaid)+'</td><td>'+money(documentBalance(p))+'</td></tr>').join('')+'</tbody></table></div><div class="grid" style="margin-top:12px">'+
@@ -107,7 +140,7 @@ function renderDocumentPayment(h,model,c){
     if(!E.state.cashLedger.some(e=>e.id===data.ledger.id))E.state.cashLedger.push(data.ledger);
     if(!E.state.supplierPayments.some(p=>p.id===data.payment.id))E.state.supplierPayments.unshift(data.payment);
     E.toast(money(data.payment.amountPaid)+' supplier payment saved from '+data.payment.account);
-    if(h.isConnected){h.remove();await documentHistory(c);}
+    if(h.isConnected){h.remove();await renderSupplierHistory(c);}
    }catch(error){status.textContent=error.message||'Payment could not be confirmed. Retry the same payment.';button.disabled=false;}
   };
  }
@@ -121,8 +154,26 @@ function renderPrinting(c){
 }
 function editPrinting(r,c){const box=document.createElement('div');box.className='card';box.innerHTML='<h3>'+esc(r.quotationNumber)+' — Printing</h3><p>These quantities affect printing cost only. Client quotation and sales amounts stay as issued.</p><div class="grid">'+input('Actual cups for printing','sw-qty',r.quantity,'number')+input('Cost per cup (PHP)','sw-rate',r.rate,'number')+input('Printing supplier','sw-supplier',r.supplierName||'Printing Supplier')+input('Due date','sw-due',r.paymentDueDate||'','date')+'</div><label><input id="sw-activate" type="checkbox" '+(r.reactivated?'checked':'')+'> Include historical order in current payables when in production</label><p id="sw-error"></p><button class="btn primary" id="sw-save">Save printing changes</button> <button class="btn" id="sw-cancel">Cancel</button>';c.prepend(box);box.querySelector('#sw-cancel').onclick=()=>box.remove();box.querySelector('#sw-save').onclick=async e=>{e.target.disabled=true;try{const quantity=Number(box.querySelector('#sw-qty').value),rate=Number(box.querySelector('#sw-rate').value);if(!Number.isInteger(quantity)||quantity<0||!Number.isFinite(rate)||rate<0)throw Error('Enter a whole cup count and a valid nonnegative rate.');const n={...r,quantity,rate,total:Math.round(quantity*rate*100)/100,quantityCustomized:true,needsQuantityReview:false,reactivated:box.querySelector('#sw-activate').checked,supplierName:box.querySelector('#sw-supplier').value.trim(),paymentDueDate:box.querySelector('#sw-due').value,updatedAt:new Date().toISOString()};const old=await E.storageGet('payable:'+n.payableId);if(Number(old?.amountPaid||0)>n.total)throw Error('Total cannot be lower than payments already recorded.');await save('printingtracker:'+n.id,n);await payable(n);await page(container);}catch(err){box.querySelector('#sw-error').textContent=err.message;e.target.disabled=false;}};}
 const scripts=new Map();function load(url,test){if(test())return Promise.resolve();if(!scripts.has(url))scripts.set(url,new Promise((resolve,reject)=>{const s=document.createElement('script');s.src=url;s.onload=resolve;s.onerror=()=>{scripts.delete(url);reject(Error('Document reader could not load. Check connection and retry.'));};document.head.append(s);}));return scripts.get(url);}
-async function ocr(source){await load('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',()=>!!window.Tesseract);const result=await Tesseract.recognize(source,'eng');return result.data.text;}
-async function extract(file){if(file.type!=='application/pdf')return ocr(file);await load('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',()=>!!window.pdfjsLib);pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;if(pdf.numPages>20)throw Error('Please upload a document with at most 20 pages.');let text='';try{for(let n=1;n<=pdf.numPages;n++){const p=await pdf.getPage(n),content=await p.getTextContent();let line='',lastY;const lines=[];for(const it of content.items){const y=it.transform[5];if(lastY!==undefined&&Math.abs(y-lastY)>4){lines.push(line);line='';}line+=' '+it.str;lastY=y;}lines.push(line);let t=lines.join('\n');if(t.replace(/\s/g,'').length<20){const v=p.getViewport({scale:1.5}),canvas=document.createElement('canvas');canvas.width=v.width;canvas.height=v.height;await p.render({canvasContext:canvas.getContext('2d'),viewport:v}).promise;t=await ocr(canvas);}text+=t+'\n';}}finally{await pdf.destroy();}return text;}
+async function ocr(source){
+ await load('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',()=>!!window.Tesseract);
+ const result=await Tesseract.recognize(source,'eng');let canvas=source;
+ try{if(source instanceof Blob){const bitmap=await createImageBitmap(source);canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.getContext('2d').drawImage(bitmap,0,0);bitmap.close();}
+ if(canvas?.getContext&&result.data.lines?.length)return result.data.lines.map(line=>(redBand(canvas,line.bbox.y0,line.bbox.y1-line.bbox.y0)?'[PAID-RED] ':'')+line.text).join('\n');}catch(_){/* All OCR values remain reviewable if color inspection is unavailable. */}
+ return result.data.text;
+}
+async function extract(file){
+ if(file.type!=='application/pdf'&&!/\.pdf$/i.test(file.name))return ocr(file);
+ await load('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',()=>!!window.pdfjsLib);pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+ const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;if(pdf.numPages>20){await pdf.destroy();throw Error('Please upload a document with at most 20 pages.');}
+ let text='';try{for(let n=1;n<=pdf.numPages;n++){
+  const p=await pdf.getPage(n),content=await p.getTextContent(),v=p.getViewport({scale:1.5}),canvas=document.createElement('canvas');canvas.width=Math.ceil(v.width);canvas.height=Math.ceil(v.height);await p.render({canvasContext:canvas.getContext('2d'),viewport:v}).promise;
+  let line='',lastY,top=0,bottom=0;const lines=[];
+  function flush(){if(line.trim())lines.push((redBand(canvas,top,Math.max(1,bottom-top))?'[PAID-RED] ':'')+line.trim());line='';}
+  for(const it of content.items){if(!it.str)continue;const y=it.transform[5],height=Math.max(4,it.height||Math.abs(it.transform[3])||10),point=v.convertToViewportPoint(it.transform[4],y),t=point[1]-height*1.5,b=point[1]+2;
+   if(lastY!==undefined&&Math.abs(y-lastY)>4)flush();if(!line){top=t;bottom=b;}else{top=Math.min(top,t);bottom=Math.max(bottom,b);}line+=' '+it.str;lastY=y;
+  }flush();let t=lines.join('\n');if(t.replace(/\s/g,'').length<20)t=await ocr(canvas);text+=t+'\n';canvas.width=1;canvas.height=1;
+ }}finally{await pdf.destroy();}return text;
+}
 function statement(text){
  if(!/amount\s*paid/i.test(text)||!/(?:balance|outstanding)/i.test(text))return null;
  const flat=text.replace(/\s+/g,' '),rows=[],amount='(?:₱|PHP|P)?\\s*([\\d,]+\\.\\d{2})';
@@ -137,30 +188,73 @@ function statement(text){
  return {rows,unpaid,total:sum('total'),paid:sum('paid'),balance:sum('balance'),lines:unpaid.map(r=>r.reference+(r.sheet!==r.reference?' / Sheet '+r.sheet:'')+' — '+r.client+' ('+r.date+') unpaid balance | 1 | '+r.balance.toFixed(2)).join('\n')};
 }
 function suggest(text){const summary=statement(text);if(summary)return summary.lines;return text.split('\n').flatMap(line=>{if(/total|balance|vat|tax|discount|subtotal/i.test(line))return [];const m=line.trim().match(/^(.*?[A-Za-z].*?)\s+(\d[\d,]*(?:\.\d+)?)\s+(?:pcs?\s+)?(?:₱|PHP)?\s*(\d[\d,]*(?:\.\d+)?)\s+(?:₱|PHP)?\s*(\d[\d,]*(?:\.\d+)?)$/i);if(!m)return [];const n=m.slice(2).map(x=>Number(x.replace(/,/g,'')));return Math.abs(n[0]*n[1]-n[2])<1?[m[1]+' | '+n[0]+' | '+n[1]]:[];}).join('\n');}
-function renderUpload(c){
- c.innerHTML='<div class="card"><h3>Upload Supplier Quotation / Invoice</h3><p>PDF, JPG, PNG, or WebP, up to 8 MB. Read the document, then review the extracted details before recording a payable. Uploading does not record a payment or stock receipt.</p><input id="sw-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp"><button class="btn" id="sw-read">Read document</button><p id="sw-status" role="status"></p><div id="sw-review"></div></div>';
- c.querySelector('#sw-read').onclick=async e=>{const f=c.querySelector('#sw-file').files[0],status=c.querySelector('#sw-status');if(!f){status.textContent='Choose a supplier document.';return;}if(f.size>8*1024*1024||!['application/pdf','image/jpeg','image/png','image/webp'].includes(f.type)){status.textContent='Use a PDF, JPG, PNG, or WebP up to 8 MB.';return;}e.target.disabled=true;c.querySelector('#sw-review').innerHTML='';status.textContent='Reading document…';try{const hash=await digest(await f.arrayBuffer()),previous=await E.storageGet('supplierDocument:'+hash);if(previous?.status==='recorded')throw Error('This document is already recorded. Open Payables & Payments to review it.');let text='',error='';try{text=await extract(f);}catch(err){error=err.message;}status.textContent=error?'Automatic reading failed: '+error+' Enter details from the original document below.':'Reading complete. Review the suggested balances / items and every amount before saving.';review(c.querySelector('#sw-review'),f,hash,text);}catch(err){status.textContent=err.message;}finally{e.target.disabled=false;}};
-}
-function review(c,file,hash,text){
- const summary=statement(text);
- const totalMatch=[...text.matchAll(/(?:grand total|total amount|amount due|net total)\s*[:₱PHP\s]*([\d,]+(?:\.\d{1,2})?)/gi)].pop();
- c.innerHTML='<details><summary>Extracted document text</summary><pre style="white-space:pre-wrap">'+esc(text||'No readable text. Enter the details manually.')+'</pre></details><div class="grid">'+input('Supplier name','sd-supplier')+input('Document / invoice reference','sd-ref')+input('Document date','sd-date',E.todayISO(),'date')+input('Due date','sd-due','','date')+input('Unpaid payable total (PHP)','sd-total',summary?summary.balance:(totalMatch?totalMatch[1].replace(/,/g,''):''),'number')+'</div><label>Reviewed items — one line per product: Description | Quantity | Unit cost<textarea id="sd-lines" rows="8" style="width:100%">'+esc(suggest(text))+'</textarea></label><p>Include freight, tax, or discounts as separate lines. Quantities and unit costs must reconcile exactly to the supplier document total.</p><label><input type="checkbox" id="sd-verified"> I checked the supplier, reference, items, and total against the original document.</label><p role="status" id="sd-error"></p><button class="btn primary" id="sd-save">Record supplier payable</button>';
- if(summary){
-  const note=document.createElement('p');note.textContent='Statement detected: '+summary.rows.length+' references; '+summary.unpaid.length+' unpaid. Document charges '+money(summary.total)+'; previously paid '+money(summary.paid)+'; remaining payable '+money(summary.balance)+'. Each suggested line represents a statement balance, not a physical cup quantity. Confirm the supplier, document reference, date and due date before saving.';c.querySelector('#sd-lines').closest('label').before(note);
+function supplierPaymentHistory(payables,payments){
+ const ids=new Set(payables.map(p=>p.id)),out=payments.map(payment=>({payment,amount:(payment.relatedPayables||[]).filter(x=>ids.has(x.payableId)).reduce((s,x)=>s+Number(x.amount||0),0)})).filter(x=>x.amount>0);
+ for(const p of payables){
+  const recorded=payments.flatMap(payment=>(payment.relatedPayables||[]).filter(x=>x.payableId===p.id).map(x=>({date:payment.paymentDate,amount:Number(x.amount)||0})));let accounted=recorded.reduce((s,x)=>s+x.amount,0);
+  for(const h of p.paymentHistory||[]){const amount=Number(h.amount)||0;if(amount<=0||recorded.some(x=>x.date===h.date&&Math.abs(x.amount-amount)<.005))continue;out.push({payment:{paymentDate:h.date,account:'Not recorded in historical entry',referenceNumber:p.referenceNumber||p.productName,ledgerEntryId:''},amount});accounted+=amount;}
+  const gap=Number(p.amountPaid||0)-accounted;if(gap>.004)out.push({payment:{paymentDate:p.lastPaymentDate||'',account:'Historical paid balance — account not recorded',referenceNumber:p.referenceNumber||p.productName,ledgerEntryId:''},amount:gap});
  }
- c.querySelector('#sd-save').onclick=async e=>{e.target.disabled=true;try{const val=id=>c.querySelector(id).value.trim(),supplier=val('#sd-supplier'),reference=val('#sd-ref'),date=val('#sd-date'),due=val('#sd-due'),total=Number(val('#sd-total'));if(!supplier||!reference||!date||!val('#sd-total')||!Number.isFinite(total)||total<=0||!c.querySelector('#sd-verified').checked)throw Error('Complete the supplier, reference, date and total, then confirm your review.');const lines=val('#sd-lines').split('\n').filter(l=>l.trim()).map(l=>{const p=l.split('|').map(x=>x.trim()),qty=Number(p[1]?.replace(/,/g,'')),cost=Number(p[2]?.replace(/,/g,''));if(p.length!==3||!p[0]||!p[1]||!p[2]||!Number.isFinite(qty)||qty<=0||!Number.isFinite(cost))throw Error('Use Description | Quantity | Unit cost for each item.');return {name:p[0],qty,cost,total:Math.round(qty*cost*100)/100};});if(!lines.length||Math.abs(lines.reduce((a,l)=>a+l.total,0)-total)>.009)throw Error('Item totals must equal the document total. Add freight, tax, or discount lines as needed.');
- const docs=await list('supplierDocument:');if(docs.some(d=>d.status==='recorded'&&(d.id===hash||(String(d.supplier).toLowerCase()===supplier.toLowerCase()&&String(d.reference).toLowerCase()===reference.toLowerCase()))))throw Error('This document or supplier reference is already recorded.');
- const group='document-'+(await digest(supplier.toLowerCase()+'|'+reference.toLowerCase())).slice(0,32),data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
- const doc={id:hash,supplier,reference,date,due,total,lines,filename:file.name,mimeType:file.type,dataUrl:data,extractedText:text,statementSummary:summary?{charges:summary.total,paid:summary.paid,balance:summary.balance,references:summary.rows}:null,status:'recorded',createdAt:new Date().toISOString()};
- const records=[{key:'supplierDocumentRef:'+group,value:{documentId:hash,supplier,reference}},{key:'supplierDocument:'+hash,value:doc}];
- const p={id:group,sourceType:'Supplier Document',sourceId:hash,sourceDocument:file.name,referenceNumber:reference,supplierName:supplier,supplierCategory:'PACKAGING',quotationDate:date,dateOrderedFromSupplier:date,paymentDueDate:due,productName:'Supplier document '+reference,sourceNotes:lines.map(l=>l.name+' × '+l.qty).join('; '),documentItems:lines,qtyOrdered:1,qtyToPurchase:1,supplierPurchaseQuantity:1,supplierUnitCost:total,totalSupplierCost:total,amountPaid:0,remainingBalance:total,fixedTotal:true,stage:'Actual',paymentStatus:'Unpaid',archived:false,cancelled:false};records.push({key:'payable:'+group,value:p});
- if(!E.supabaseClient)throw Error('Cloud connection is required to record supplier documents.');
- // A single INSERT is atomic. Unique keys reject repeated uploads or concurrent saves,
- // and existing paid rows can never be overwritten by an upload retry.
- const result=await E.supabaseClient.from('ecohub_kv').insert(records);
- if(result.error)throw Error(result.error.code==='23505'?'This document or supplier reference is already recorded. Refresh Payables & Payments.':result.error.message||'Cloud save failed; please retry.');
- c.innerHTML='<p>Supplier payable recorded: '+esc(reference)+' — '+money(total)+'. Open Payables & Payments to manage payment.</p>';
- }catch(err){c.querySelector('#sd-error').textContent=err.message;e.target.disabled=false;}};
+ return out.sort((a,b)=>String(b.payment.paymentDate||'').localeCompare(String(a.payment.paymentDate||'')));
+}
+async function renderSupplierHistory(c){
+ const h=document.createElement('div');h.className='card';h.dataset.supplierHistory='';h.textContent='Loading supplier history…';c.append(h);const group=selectedSupplier;
+ try{
+  const [docs,payables,payments]=await Promise.all([list('supplierDocument:'),list('payable:'),list('supplierPayment:')]);if(!h.isConnected)return;
+  E.state.payables=payables;E.state.supplierPayments=payments;
+  const visible=payables.filter(p=>p.sourceType==='Supplier Document'&&supplierGroup(p)===group&&!p.archived&&!p.cancelled),ids=new Set(visible.map(p=>p.id));
+  const history=supplierPaymentHistory(visible,payments);
+  const models=docs.filter(d=>supplierGroup(d)===group).map(d=>({d,...documentSummary(d,payables)})).sort((a,b)=>String(b.d.date).localeCompare(String(a.d.date)));
+  h.innerHTML='<h3>'+esc(supplierGroups[group])+' — Account History</h3><div class="kpi-grid"><div class="kpi">Recorded payables<div class="val">'+money(visible.reduce((s,p)=>s+Number(p.totalSupplierCost||0),0))+'</div></div><div class="kpi">Paid<div class="val">'+money(visible.reduce((s,p)=>s+Number(p.amountPaid||0),0))+'</div></div><div class="kpi">Remaining<div class="val">'+money(visible.reduce((s,p)=>s+documentBalance(p),0))+'</div></div></div><h4>Payables — including settled records</h4><div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Invoice / DR</th><th>Due</th><th>Total</th><th>Paid</th><th>Remaining</th><th></th></tr></thead><tbody>'+visible.map((p,i)=>'<tr><td>'+esc(p.quotationDate)+'</td><td>'+esc(p.referenceNumber||p.productName)+'</td><td>'+esc(p.paymentDueDate||'Not set')+'</td><td>'+money(p.totalSupplierCost)+'</td><td>'+money(p.amountPaid)+'</td><td>'+money(documentBalance(p))+'</td><td><button class="btn small" data-supplier-line="'+i+'">'+(documentBalance(p)>.004?'Record Payment':'History')+'</button></td></tr>').join('')+'</tbody></table></div><h4>Uploaded supplier documents</h4><div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Reference</th><th>New debt recorded</th><th>Paid</th><th>Remaining</th><th>Payment</th><th>Original</th></tr></thead><tbody>'+models.map((m,i)=>'<tr><td>'+esc(m.d.date)+'</td><td>'+esc(m.d.reference)+(m.d.importEntries?'<details><summary>Import rows</summary>'+m.d.importEntries.map(r=>esc(r.reference)+' — '+esc(r.importStatus)+' — '+money(r.amount)).join('<br>')+'</details>':'')+'</td><td>'+money(m.total)+'</td><td>'+money(m.paid)+'</td><td>'+money(m.balance)+'</td><td><button class="btn small" data-document-payment="'+i+'">Payments / History</button></td><td>'+(/^data:(application\/pdf|image\/(jpeg|png|webp));base64,/.test(m.d.dataUrl||'')?'<a class="btn small" download="'+esc(m.d.filename)+'" href="'+esc(m.d.dataUrl)+'">Download</a>':'Unavailable')+'</td></tr>').join('')+'</tbody></table></div><h4>Payment History</h4><div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>Paid From</th><th>Amount</th><th>Reference</th><th>Finance Record</th></tr></thead><tbody>'+history.map(({payment,amount})=>'<tr><td>'+esc(payment.paymentDate)+'</td><td>'+esc(payment.account||'Not recorded')+'</td><td>'+money(amount)+'</td><td>'+esc(payment.referenceNumber)+'</td><td>'+esc(payment.ledgerEntryId||'No link recorded')+'</td></tr>').join('')+'</tbody></table></div><div data-document-payment-panel></div>';
+  h.querySelectorAll('[data-document-payment]').forEach(b=>b.onclick=()=>renderDocumentPayment(h,models[Number(b.dataset.documentPayment)],c));
+  h.querySelectorAll('[data-supplier-line]').forEach(b=>b.onclick=()=>{const p=visible[Number(b.dataset.supplierLine)];renderDocumentPayment(h,{d:{reference:p.referenceNumber||p.productName},linked:[p],balance:documentBalance(p)},c);});
+ }catch(err){h.textContent=err.message;}
+}
+function renderUpload(c){
+ const group=selectedSupplier;
+ c.innerHTML='<div class="card"><h3>Upload to '+esc(supplierGroups[group])+'</h3><p>Choose the supplier above, then upload a PDF, JPG, PNG or WebP (up to 8 MB). Existing references and paid/red rows are excluded. Review new unpaid rows before saving.</p><input id="sw-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp"><button class="btn" id="sw-read">Read document</button><p id="sw-status" role="status"></p><div id="sw-review"></div></div>';
+ c.querySelector('#sw-read').onclick=async e=>{
+  const f=c.querySelector('#sw-file').files[0],status=c.querySelector('#sw-status');if(!f){status.textContent='Choose a supplier document.';return;}
+  const mime=f.type||(/\.pdf$/i.test(f.name)?'application/pdf':'');
+  if(f.size>8*1024*1024||!['application/pdf','image/jpeg','image/png','image/webp'].includes(mime)){status.textContent='Use a PDF, JPG, PNG or WebP up to 8 MB.';return;}
+  e.target.disabled=true;c.querySelector('#sw-review').innerHTML='';status.textContent='Reading document…';
+  try{const hash=await digest(await f.arrayBuffer()),previous=await E.storageGet('supplierDocument:'+hash);if(previous?.status==='recorded'){status.textContent='This file is already recorded under '+(supplierGroups[supplierGroup(previous)]||previous.supplier)+'. No new debt added. Open its history below.';return;}
+   let text='',error='';try{text=await extract(f);}catch(err){error=err.message;}
+   status.textContent=error?'Automatic reading failed: '+error+' Review the total or enter invoice rows below.':'Reading complete. New, existing and paid rows are shown below.';
+   await review(c.querySelector('#sw-review'),f,hash,text,group);
+  }catch(err){status.textContent=err.message;}finally{e.target.disabled=false;}
+ };
+}
+async function review(c,file,hash,text,group){
+ const [docs,payables]=await Promise.all([list('supplierDocument:'),list('payable:')]);
+ let entries=tracker(text)||statementEntries(text),single=!entries;
+ let name;try{name=decodeURIComponent(file.name).replace(/\.pdf$|\.(?:jpe?g|png|webp)$/i,'');}catch(_){name=file.name;}
+ const match=[...text.matchAll(/(?:grand total|total amount|amount due|net total|balance due)\s*[:₱PHP\s]*([\d,]+(?:\.\d{1,2})?)/gi)].pop();
+ if(!entries)entries=[{reference:name,date:E.todayISO(),due:'',name:'Reviewed document balance',amount:match?Number(match[1].replace(/,/g,'')):0,paid:false,ambiguous:false}];
+ const reference=name,documentDate=entries.map(r=>r.date).filter(Boolean).sort().at(-1)||E.todayISO();
+ c.innerHTML='<p><b>Supplier: '+esc(supplierGroups[group])+'</b></p><details><summary>Extracted document text</summary><pre style="white-space:pre-wrap">'+esc(text||'No readable text. Enter the reviewed amount and invoice reference below.')+'</pre></details><div class="grid">'+input('Document label / reference','sd-ref',reference)+input('Document date','sd-date',documentDate,'date')+'</div>'+(single?'<p>No item table was detected. You can record the confirmed invoice total as one payable balance; item quantities are not required. Confirm the invoice reference and amount against the original.</p>':'<p>Each row is a document balance, not a stock quantity. Existing references and paid/red rows will not create another payable.</p>')+'<div data-import-rows></div><p><label><input id="sd-verified" type="checkbox"> I checked the supplier, invoice references, dates and unpaid amounts against the original.</label></p><p id="sd-error" role="status"></p><button class="btn primary" id="sd-save">Save New Payables</button>';
+ function draw(){
+  entries=classifyEntries(entries,group,docs,payables);
+  const valid=entries.filter(r=>r.status==='New payable'),total=valid.reduce((s,r)=>s+r.amount,0);
+  c.querySelector('[data-import-rows]').innerHTML='<p><b>'+valid.length+' new payable rows — '+money(total)+'</b>; '+entries.filter(r=>r.status==='Already recorded').length+' already recorded; '+entries.filter(r=>r.paid).length+' paid/excluded.</p><div class="table-wrap"><table class="data"><thead><tr><th>Invoice / DR reference</th><th>Order date</th><th>Due date</th><th>Unpaid amount</th><th>Status</th><th></th></tr></thead><tbody>'+entries.map((r,i)=>'<tr data-import-row="'+i+'"><td><input data-row-field="reference" value="'+esc(r.reference)+'" '+(r.paid?'disabled':'')+'><br>'+esc(r.name)+'</td><td><input data-row-field="date" type="date" value="'+esc(r.date)+'" '+(r.paid?'disabled':'')+'></td><td><input data-row-field="due" type="date" value="'+esc(r.due)+'" '+(r.paid?'disabled':'')+'></td><td><input data-row-field="amount" type="number" min="0" step="0.01" value="'+r.amount+'" '+(r.paid?'disabled':'')+'></td><td>'+esc(r.status)+'</td><td><button class="btn small" data-exclude="'+i+'">Exclude</button></td></tr>').join('')+'</tbody></table></div>';
+  c.querySelectorAll('[data-import-row]').forEach(tr=>tr.querySelectorAll('[data-row-field]').forEach(el=>el.onchange=()=>{const r=entries[Number(tr.dataset.importRow)],key=el.dataset.rowField;r[key]=key==='amount'?Number(el.value):el.value.trim();if(key==='reference')r.ambiguous=false;c.querySelector('#sd-verified').checked=false;draw();}));
+  c.querySelectorAll('[data-exclude]').forEach(b=>b.onclick=()=>{entries.splice(Number(b.dataset.exclude),1);c.querySelector('#sd-verified').checked=false;draw();});
+ }
+ draw();
+ c.querySelector('#sd-save').onclick=async e=>{
+  const status=c.querySelector('#sd-error');e.target.disabled=true;
+  try{
+   if(!c.querySelector('#sd-verified').checked)throw Error('Confirm your review first.');
+   if(!entries.length||entries.some(r=>!r.reference||!isoDate(r.date)||!Number.isFinite(r.amount)||r.amount<0||(!r.paid&&r.amount===0)||Math.abs(r.amount*100-Math.round(r.amount*100))>.00001||r.status==='Needs unique reference'))throw Error('Complete valid dates, unique invoice/DR references and amounts.');
+   if(!E.supabaseClient)throw Error('Cloud connection is required.');
+   const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
+   const payload={hash,supplierGroup:group,reference:c.querySelector('#sd-ref').value.trim(),date:c.querySelector('#sd-date').value,filename:file.name,mimeType:file.type||'application/pdf',dataUrl,text,entries,verified:true};
+   const {data,error}=await E.supabaseClient.rpc('import_supplier_document',{payload});if(error)throw error;if(!data?.document)throw Error('Save could not be confirmed. Retry this document.');
+   E.state.payables=await list('payable:');
+   c.innerHTML='<p><b>'+esc(supplierGroups[group])+': '+(data.added||[]).length+' new payables recorded — '+money((data.added||[]).reduce((s,p)=>s+Number(p.totalSupplierCost||0),0))+'.</b> '+(data.skipped||[]).length+' existing/paid rows skipped. No payment was recorded.</p>';
+   const host=c.closest('#sw-body');if(host){host.querySelectorAll('[data-supplier-history]').forEach(h=>h.remove());await renderSupplierHistory(host);}
+  }catch(err){status.textContent=err.message||'Save failed. Retry the same document.';e.target.disabled=false;}
+ };
 }
 function boot(){E=window.__ecohub;if(!E?.syncPayablesForQuotation||!window.__ecohubSupplierPayablesSplitV1){setTimeout(boot,100);return;}if(E.supplierDocumentWorkflow)return;E.supplierDocumentWorkflow=true;
 
@@ -174,8 +268,9 @@ function boot(){E=window.__ecohub;if(!E?.syncPayablesForQuotation||!window.__eco
  // Never persist default demo salesperson names over the owner-maintained roster.
  const setter=E.storageSet;E.storageSet=async function(k,v){if(k==='settings:main')v={...v,salespersons:['Laurence','Anthony','Marcky','Xander']};return setter(k,v);};
  const remove=E.removePayablesForQuotation;if(remove)E.removePayablesForQuotation=async function(number,q){const result=await remove(number,q);for(const r of(await list('printingtracker:')).filter(r=>r.quotationNumber===number)){r.removed=true;await save('printingtracker:'+r.id,r);await payable(r);}return result;};
- E.supplierWorkflow={sync,printed,suggest,payable};
+ E.supplierWorkflow={sync,printed,suggest,payable,tracker,statement,statementEntries,classifyEntries,supplierGroup,extract,review,supplierPaymentHistory};
 }
 boot();
 })();
+
 
