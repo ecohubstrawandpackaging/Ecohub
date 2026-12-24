@@ -125,7 +125,7 @@ function renderDocumentPayment(h,model,c){
    all.checked=eligible.length>0&&selected.length===eligible.length;all.indeterminate=selected.length>0&&selected.length<eligible.length;all.disabled=!eligible.length;
    form.elements.amount.max=total.toFixed(2);form.elements.amount.value=total.toFixed(2);
    form.querySelector('[data-payment-selected]').textContent=selected.length+' selected — '+money(total);
-   form.querySelector('button[type="submit"]').disabled=!selected.length;
+   form.querySelector('button[type="submit"]').disabled=form.dataset.saving==='true'||!selected.length;
   }
   all.onchange=()=>{form.querySelectorAll('[name="payable"]:not(:disabled)').forEach(el=>el.checked=all.checked);updatePaymentSelection();};
   form.querySelector('[data-payment-clear]').onclick=()=>{form.querySelectorAll('[name="payable"]').forEach(el=>el.checked=false);updatePaymentSelection();};
@@ -133,13 +133,13 @@ function renderDocumentPayment(h,model,c){
   form.onsubmit=async event=>{
    event.preventDefault();
    const button=form.querySelector('button[type="submit"]'),status=form.querySelector('[data-document-pay-status]');
-   if(button.disabled)return;
+   if(button.disabled||form.dataset.saving==='true')return;
    const selected=[...form.querySelectorAll('[name="payable"]:checked')].map(el=>el.value);
    const amount=Number(form.elements.amount.value),total=open.filter(p=>selected.includes(p.id)).reduce((sum,p)=>sum+documentBalance(p),0);
    if(!selected.length||!Number.isFinite(amount)||amount<=0||Math.abs(amount*100-Math.round(amount*100))>.00001||amount>total+.004){status.textContent='Select unpaid lines and enter an amount within their remaining balance.';return;}
    if(!form.elements.date.value||!form.elements.account.value){status.textContent='Choose the payment date and source bank/account.';return;}
    const payload={requestId:form.dataset.requestId,supplierGroup:supplierGroup(linked[0]||{}),payableIds:selected,amount,date:form.elements.date.value,account:form.elements.account.value,method:form.elements.method.value,reference:form.elements.reference.value.trim(),remarks:form.elements.remarks.value.trim()};
-   button.disabled=true;status.textContent='Saving payment…';
+   form.dataset.saving='true';button.disabled=true;status.textContent='Saving payment…';
    try{
     if(!E.supabaseClient)throw Error('Cloud connection required to record payment.');
     const {data,error}=await E.supabaseClient.rpc('record_supplier_payment',{payload});
@@ -150,7 +150,7 @@ function renderDocumentPayment(h,model,c){
     if(!E.state.supplierPayments.some(p=>p.id===data.payment.id))E.state.supplierPayments.unshift(data.payment);
     E.toast(money(data.payment.amountPaid)+' supplier payment saved from '+data.payment.account);
     if(h.isConnected){h.remove();await renderSupplierHistory(c);}
-   }catch(error){status.textContent=error.message||'Payment could not be confirmed. Retry the same payment.';button.disabled=false;}
+   }catch(error){status.textContent=error.message||'Payment could not be confirmed. Retry the same payment.';form.dataset.saving='false';button.disabled=false;}
   };
  }
  slot.scrollIntoView({behavior:'smooth',block:'start'});
