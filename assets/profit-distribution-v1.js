@@ -132,16 +132,19 @@ function render(){
   $('historyRows').innerHTML=hist.length?hist.map(x=>`<tr><td>${esc(x.date||'—')}</td><td>${esc(monthName(x.period||'ALL'))}</td><td><b>${esc(x.beneficiaryKey==='payables'?'Lance Payable Repayment':x.beneficiaryKey==='vehicle_payable'?'Company Vehicle Payable':(x.beneficiaryName||x.beneficiaryKey||'—'))}</b></td><td>${esc(x.account||'—')}</td><td>${esc(x.referenceNumber||'—')}</td><td class="num"><b>${money(x.amount)}</b></td><td>${esc(x.remarks||'—')}</td></tr>`).join(''):'<tr><td colspan="7"><div class="empty">No confirmed payouts for this period.</div></td></tr>';
 }
 function lancePosition(){
- const periods=[...new Set(quotes.filter(completed).map(monthOf).concat(payouts.filter(p=>p.beneficiaryKey==='lance').map(p=>p.period)))].filter(m=>m&&m<=today().slice(0,7));
- const prior=selectedMonth,profitTargets=[];
- try{for(const period of periods){selectedMonth=period;const view=auditedView(periodData());profitTargets.push({period,target:view.targets.lance||0});}}finally{selectedMonth=prior;}
- return window.__ownerSettlement.position({profitTargets,payouts,expenses,ledger,settings,policy:ownerPolicy,debtRemaining:liabilityRemaining(),end:today()});
+ const period=selectedMonth,start=String(ownerPolicy.settlementStartPeriod||'2026-12');
+ if(period==='ALL'||period<start||period>today().slice(0,7))return null;
+ const end=period===today().slice(0,7)?today():window.__ownerSettlement.monthEnd(period);
+ const view=auditedView(periodData()),payableTarget=Math.min(view.targets.payables||0,liabilityRemaining(period));
+ const payablePaid=payouts.filter(p=>p.beneficiaryKey==='payables'&&p.period===period&&String(p.date||'')<=end).reduce((sum,p)=>sum+n(p.amount),0);
+ const debtDue=Math.max(0,payableTarget-payablePaid);
+ return{...window.__ownerSettlement.position({profitTargets:[{period,target:view.targets.lance||0}],payouts,ledger,settings,policy:ownerPolicy,debtRemaining:debtDue,period,end}),period};
 }
 function renderLancePosition(){
- const box=$('lancePosition');if(!box)return;const x=lancePosition();
+ const box=$('lancePosition');if(!box)return;const x=lancePosition();if(!x){box.classList.add('hidden');box.innerHTML='';return;}box.classList.remove('hidden');
  const row=(label,amount,strong=false)=>`<tr><td>${strong?'<b>':''}${esc(label)}${strong?'</b>':''}</td><td class="num"><b>${money(amount)}</b></td></tr>`;
- box.innerHTML=`<div class="head"><div><h2>Lance — Breakdown</h2><div class="mini">All recorded months · ${esc(x.asOf)}</div></div></div><div class="wrap"><table style="min-width:500px"><tbody>`+
- row('Net profit still due',x.profitRemaining)+row('Remaining company payable',x.debtRemaining)+row('Total to receive',x.owed,true)+row('Less: Partner - Balance',x.held)+row('Remaining to send',x.toSend,true)+(x.toReturn>.004?row('Excess company cash held',x.toReturn):'')+'</tbody></table></div>';
+ box.innerHTML=`<div class="head"><div><h2>Lance — ${esc(monthName(x.period))} Breakdown</h2><div class="mini">Selected month only · no prior-month profit or payout adjustments</div></div></div><div class="wrap"><table style="min-width:500px"><tbody>`+
+ row('Net profit still due — '+monthName(x.period),x.profitRemaining)+row('Payable repayment due this month',x.debtRemaining)+row('Total to receive',x.owed,true)+row('Less: current Partner - Balance',x.held)+row('Remaining to send',x.toSend,true)+(x.toReturn>.004?row('Excess company cash held',x.toReturn):'')+'</tbody></table></div>';
 }
 function months(){const prior=selectedMonth,currentMonth=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'}).slice(0,7),actual=[...new Set([...quotes.filter(completed).map(monthOf),...expenses.map(expenseMonth)].filter(Boolean))].sort().reverse(),all=[...new Set([...actual,String(vehicleLiability.repaymentStartPeriod||'2026-11')].filter(Boolean))].sort().reverse(),defaultMonth=actual.find(m=>m<=currentMonth)||actual[0]||currentMonth;$('month').innerHTML=all.map(m=>`<option value="${esc(m)}">${esc(monthName(m))}${m>currentMonth?' · payable schedule':''}</option>`).join('')+'<option value="ALL">All Time · analysis only</option>';selectedMonth=prior&&(prior==='ALL'||actual.includes(prior))?prior:defaultMonth;$('month').value=selectedMonth}
 function openPayout(key){
