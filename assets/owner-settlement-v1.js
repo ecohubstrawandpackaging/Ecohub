@@ -16,7 +16,7 @@ function periods(start,end){
 }
 function reimbursement(exp){return exp?.reimbursementTo==='Lance'&&exp?.fundingSource==='owner_advance'&&!exp?.cancelled&&!exp?.archived;}
 function monthEnd(period){const [year,month]=period.split('-').map(Number);return new Date(Date.UTC(year,month,0)).toISOString().slice(0,10);}
-function generatedExpense(period,policy){return{id:'mary-ann-lance-'+period,date:monthEnd(period),category:'Salaries and Wages',description:'Mary Ann monthly salary — advanced by Lance',payee:'Mary Ann',amount:N(policy.maryAnnMonthlyAmount),method:'Owner Advance',account:'Advanced by Lance',allocationScope:'company_general',fundingSource:'owner_advance',reimbursementTo:'Lance',recurringPolicyId:'mary_ann_salary',recognitionPeriod:period,createdAt:new Date().toISOString(),nonCashAccrual:true};}
+function generatedExpense(period,policy){return{id:'mary-ann-lance-'+period,date:period+'-01',category:'Salaries and Wages',description:'Mary Ann monthly salary — advanced by Lance',payee:'Mary Ann',amount:N(policy.maryAnnMonthlyAmount),method:'Owner Advance',account:'Advanced by Lance',allocationScope:'company_general',fundingSource:'owner_advance',reimbursementTo:'Lance',recurringPolicyId:'mary_ann_salary',recognitionPeriod:period,createdAt:new Date().toISOString(),nonCashAccrual:true};}
 async function ensureExpenses(sb){
  const {data,error}=await sb.rpc('ensure_owner_salary_monthend');if(error)throw error;
  root.__ownerSettlement.lastSalaryRun=data;
