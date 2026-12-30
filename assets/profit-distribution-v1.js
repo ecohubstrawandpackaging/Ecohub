@@ -12,10 +12,9 @@ let quotes=[],expenses=[],ownerSalary=[],payouts=[],ledger=[],ownerPolicy={},set
 const RECIPIENTS=[
   {key:'xander',name:'Xander',formula:'25% of positive adjusted profit on Xander transactions'},
   {key:'marketing',name:'Marketing',formula:'10% of distributable company profit'},
-  {key:'payables',name:'Lance Payable Repayment',formula:'10% of distributable company profit'},
-  {key:'rence',name:'Rence',formula:'40% of distributable company profit'},
-  {key:'lance',name:'Lance',formula:'40% of distributable company profit'},
-  {key:'lance_reimbursement',name:'Lance — Salary / Expense Reimbursement',formula:'Mary Ann salary / company expenses payable to Lance; separate from profit share'}
+  {key:'payables',name:'Lance Payable Repayment',formula:'10% reserve; repayment capped at outstanding debt'},
+  {key:'rence',name:'Rence',formula:'35% of owners’ net profit, less Marky salary'},
+  {key:'lance',name:'Lance',formula:'65% of owners’ net profit'}
 ];
 function show(id){['auth','denied','app'].forEach(x=>$(x).classList.add('hidden'));$(id).classList.remove('hidden')}
 function client(q){return String(q.company||q.customer||q.clientName||'Unassigned Client').trim()||'Unassigned Client'}
@@ -55,6 +54,12 @@ function renceSalaryFor(period){
   const recorded=ownerSalary.filter(x=>expenseMonth(x)===period).reduce((sum,x)=>sum+n(x.amount),0);
   return window.__ownerSettlement.salary(period,recorded,ownerPolicy);
 }
+function ownerSplit(period){
+ const changed=period>=String(ownerPolicy.ownerSplitStartPeriod||'2026-12');
+ const lance=changed?n(ownerPolicy.lanceOwnerPct||65)/100:.5,rence=changed?n(ownerPolicy.renceOwnerPct||35)/100:.5;
+ if(Math.abs(lance+rence-1)>.000001)throw Error('Owner shares must total 100%.');
+ return{lance,rence,changed};
+}
 function periodData(){
   const needle=$('search').value.trim().toLowerCase();
   const qrows=quotes.filter(completed).filter(q=>selectedMonth==='ALL'||monthOf(q)===selectedMonth);
@@ -66,10 +71,17 @@ function periodData(){
   const models=base.map(x=>{const idKey=quoteKey(x.q),numberKey=String(x.q.number||'').trim(),linkedExpense=(relatedByQuote.get(idKey)||0)+(numberKey&&numberKey!==idKey?(relatedByQuote.get(numberKey)||0):0),adjusted=x.t.profit-linkedExpense,commission=x.isXander?Math.max(0,adjusted)*.25:0;return{...x,allocatedExpense:linkedExpense,adjusted,commission,afterXander:adjusted-commission}});
   const unassignedRelated=erows.filter(x=>expenseScope(x)==='transaction_related'&&!knownKeys.has(expenseQuoteKey(x))).reduce((s,x)=>s+n(x.amount),0);
   const afterExpenses=gross-expenseTotal,xander=models.reduce((s,x)=>s+x.commission,0),afterXanderPool=Math.max(0,afterExpenses-xander),vehiclePayable=vehicleMonthlyTarget(selectedMonth),distributable=Math.max(0,afterXanderPool-vehiclePayable);
-  const renceGross=distributable*.40,renceSalary=renceSalaryFor(selectedMonth);
-  const targets={xander,vehicle_payable:vehiclePayable,marketing:distributable*.10,payables:distributable*.10,rence:Math.max(0,renceGross-renceSalary),lance:distributable*.40,lance_reimbursement:erows.filter(window.__ownerSettlement.reimbursement).reduce((sum,x)=>sum+n(x.amount),0)};
+  const split=ownerSplit(selectedMonth),poolCents=Math.round(distributable*100);
+  let marketingReserve=split.changed?Math.round(poolCents*.10)/100:distributable*.10,payableReserve=split.changed?Math.round(poolCents*.10)/100:distributable*.10,ownersPool=split.changed?(poolCents-Math.round(marketingReserve*100)-Math.round(payableReserve*100))/100:distributable*.8;
+  let lanceShare=split.changed?Math.round(ownersPool*100*split.lance)/100:ownersPool*split.lance,renceGross=split.changed?Math.round((ownersPool-lanceShare)*100)/100:ownersPool*split.rence,renceSalary=renceSalaryFor(selectedMonth);
+  if(selectedMonth==='ALL'){
+    const prior=selectedMonth,periods=[...new Set(qrows.map(monthOf).concat(erows.map(expenseMonth)))];renceGross=0;lanceShare=0;marketingReserve=0;payableReserve=0;
+    try{for(const period of periods){selectedMonth=period;const d=auditedView(periodData());renceGross+=d.renceGross??d.targets.rence;lanceShare+=d.targets.lance;marketingReserve+=d.targets.marketing;payableReserve+=d.targets.payables;}}finally{selectedMonth=prior;}
+    ownersPool=renceGross+lanceShare;
+  }
+  const targets={xander,vehicle_payable:vehiclePayable,marketing:marketingReserve,payables:payableReserve,rence:Math.max(0,renceGross-renceSalary),lance:lanceShare};
   const shown=models.filter(x=>!needle||client(x.q).toLowerCase().includes(needle)||String(x.q.number||'').toLowerCase().includes(needle)||salesperson(x.q).toLowerCase().includes(needle)).sort((a,b)=>completedDate(b.q).localeCompare(completedDate(a.q)));
-  return{renceGross,renceSalary,renceSalaryShortfall:Math.max(0,renceSalary-renceGross),models:shown,allModels:models,periodTransactionCount:models.length,expenses:erows,gross,expenseTotal,afterExpenses,xander,afterXanderPool,vehiclePayable,distributable,targets,unassignedRelated};
+  return{ownersPool,marketingReserve,payableReserve,renceGross,renceSalary,renceSalaryShortfall:Math.max(0,renceSalary-renceGross),models:shown,allModels:models,periodTransactionCount:models.length,expenses:erows,gross,expenseTotal,afterExpenses,xander,afterXanderPool,vehiclePayable,distributable,targets,unassignedRelated};
 }
 function payoutPeriodRows(){return payouts.filter(x=>selectedMonth==='ALL'||x.period===selectedMonth)}
 function paidFor(key){return payoutPeriodRows().filter(x=>x.beneficiaryKey===key).reduce((s,x)=>s+n(x.amount),0)}
@@ -80,7 +92,7 @@ function auditedView(data){
   if(selectedMonth>='2026-11')return {...data,audited:false};
   const payout=latestCalculationSnapshot();if(!payout||selectedMonth==='ALL')return{...data,audited:false};
   const snap=payout.calculationSnapshot||{},distributable=n(snap.profitAfterVehicle??snap.profitAfterXander),vehiclePayable=n(snap.vehiclePayable),xander=n(snap.xanderCommission);
-  return{...data,audited:true,auditPayout:payout,gross:n(snap.grossProfit),expenseTotal:n(snap.expenses),afterExpenses:n(snap.profitAfterExpenses),xander,afterXanderPool:n(snap.profitAfterXander),vehiclePayable,distributable,targets:{xander,vehicle_payable:vehiclePayable,marketing:distributable*.10,payables:distributable*.10,rence:distributable*.40,lance:distributable*.40}};
+  return{...data,ownersPool:distributable*.8,renceGross:distributable*.4,renceSalary:0,renceSalaryShortfall:0,audited:true,auditPayout:payout,gross:n(snap.grossProfit),expenseTotal:n(snap.expenses),afterExpenses:n(snap.profitAfterExpenses),xander,afterXanderPool:n(snap.profitAfterXander),vehiclePayable,distributable,targets:{xander,vehicle_payable:vehiclePayable,marketing:distributable*.10,payables:distributable*.10,rence:distributable*.40,lance:distributable*.40}};
 }
 function adjustmentDate(q){return String(q?.reportingCorrection?.correctedAt||q?.lastUpdated||q?.updatedAt||q?.completedDate||q?.deliveredDate||'').slice(0,10)}
 function reconciliationRows(){
@@ -108,10 +120,11 @@ function render(){
   current=periodData();
   if(selectedMonth!=='ALL')current.targets.payables=Math.min(current.targets.payables,liabilityRemaining(selectedMonth));
   const view=auditedView(current);current.auditView=view;
+  const split=ownerSplit(selectedMonth);$('renceShareLabel').textContent=selectedMonth==='ALL'?'Rence Gross · All Periods':`Rence Gross · ${Math.round(split.rence*100)}% of Owners’ Net`;$('lanceShareLabel').textContent=selectedMonth==='ALL'?'Lance · All Periods':`Lance · ${Math.round(split.lance*100)}% of Owners’ Net`;setMoney('kOwnersPool',view.ownersPool??view.distributable*.8);
   setMoney('kRenceGross',view.renceGross??view.targets.rence);setMoney('kRenceSalary',view.renceSalary||0);setMoney('kRenceShortfall',view.renceSalaryShortfall||0);
   setMoney('kGross',view.gross);setMoney('kExpenses',view.expenseTotal);setMoney('kAfterExpenses',view.afterExpenses);setMoney('kXander',view.xander);setMoney('kVehiclePayable',view.targets.vehicle_payable);setMoney('kVehicleRemaining',vehicleRemaining());setMoney('kDistributable',view.distributable);setMoney('kRence',view.targets.rence);setMoney('kLance',view.targets.lance);setMoney('kMarketing',view.targets.marketing);setMoney('kPayables',view.targets.payables);setMoney('kPayableRemaining',liabilityRemaining());setMoney('kLanceDebtTotal',liabilityRemaining());
   $('periodLabel').textContent=monthName(selectedMonth)+(view.audited?' · Audited payout snapshot':'');$('count').textContent=current.models.length+' transaction'+(current.models.length===1?'':'s');$('expenseCount').textContent=current.expenses.length+' expense'+(current.expenses.length===1?'':'s');
-  $('payoutRows').innerHTML=RECIPIENTS.map(r=>{const target=view.targets[r.key]||0,paid=paidFor(r.key),remaining=Math.max(0,target-paid),done=remaining<.005&&target>0,disabled=selectedMonth==='ALL'||remaining<.005;return `<tr class="${remaining>.004?'pending-row':''}"><td><b>${esc(r.name)}</b></td><td>${esc(r.formula)}</td><td class="num"><b>${money(target)}</b></td><td class="num">${money(paid)}</td><td class="num ${remaining>.004?'loss':''}"><b>${money(remaining)}</b></td><td><span class="pill ${done?'good':target>0?'bad':'neutral'}">${done?'Fully Distributed':target>0?'Pending review':'No Allocation'}</span></td><td><button class="btn ${disabled?'':'dark'}" data-pay="${r.key}" ${disabled?'disabled':''}>Distribute</button></td></tr>`}).join('');
+  $('payoutRows').innerHTML=RECIPIENTS.map(r=>{const target=view.targets[r.key]||0,paid=paidFor(r.key),remaining=Math.max(0,target-paid),done=remaining<.005&&target>0,disabled=selectedMonth==='ALL'||remaining<.005;return `<tr class="${remaining>.004?'pending-row':''}"><td><b>${esc(r.name)}</b></td><td>${esc(selectedMonth==='ALL'&&['rence','lance'].includes(r.key)?'Owner share across reporting periods':r.key==='rence'?`${Math.round(split.rence*100)}% of owners’ net profit, less Marky salary`:r.key==='lance'?`${Math.round(split.lance*100)}% of owners’ net profit`:r.formula)}</td><td class="num"><b>${money(target)}</b></td><td class="num">${money(paid)}</td><td class="num ${remaining>.004?'loss':''}"><b>${money(remaining)}</b></td><td><span class="pill ${done?'good':target>0?'bad':'neutral'}">${done?'Fully Distributed':target>0?'Pending review':'No Allocation'}</span></td><td><button class="btn ${disabled?'':'dark'}" data-pay="${r.key}" ${disabled?'disabled':''}>Distribute</button></td></tr>`}).join('');
   renderReconciliation();renderLancePosition();
   $('expenseRows').innerHTML=current.expenses.length?current.expenses.map(x=>`<tr><td>${esc(expenseDate(x)||'—')}</td><td><b>${esc(x.category||'Expense')}</b></td><td>${esc(x.description||x.payee||'—')}</td><td>${expenseScope(x)==='transaction_related'?'<span class="pill warn">Related</span>':'<span class="pill neutral">General Company</span>'}</td><td>${esc(relatedQuoteLabel(x)||'—')}</td><td>${esc(x.account||'—')}</td><td>${esc(x.method||'—')}</td><td class="num"><b>${money(x.amount)}</b></td></tr>`).join(''):'<tr><td colspan="8"><div class="empty">No recorded expenses for this period.</div></td></tr>';
   $('rows').innerHTML=current.models.length?current.models.map(x=>`<tr><td>${esc(completedDate(x.q)||'—')}</td><td><b>${esc(x.q.number||'—')}</b></td><td><b>${esc(client(x.q))}</b></td><td>${esc(salesperson(x.q))}${x.isXander?' <span class="pill warn">25%</span>':''}</td><td class="num">${money(x.t.net)}</td><td class="num">${money(x.t.cogs)}</td><td class="num ${x.t.profit<0?'loss':''}">${money(x.t.profit)}</td><td class="num">${money(x.allocatedExpense)}</td><td class="num ${x.adjusted<0?'loss':''}"><b>${money(x.adjusted)}</b></td><td class="num">${money(x.commission)}</td><td class="num ${x.afterXander<0?'loss':''}">${money(x.afterXander)}</td></tr>`).join(''):'<tr><td colspan="11"><div class="empty">No completed transactions for this period.</div></td></tr>';
@@ -125,24 +138,18 @@ function lancePosition(){
  return window.__ownerSettlement.position({profitTargets,payouts,expenses,ledger,settings,policy:ownerPolicy,debtRemaining:liabilityRemaining(),end:today()});
 }
 function renderLancePosition(){
- const box=$('lancePosition');if(!box)return;
- const x=lancePosition();
- const mapped=ownerPolicy.lanceAccountMappingConfirmed===true&&ownerPolicy.lanceAccounts?.length>0;
- const scheduledDate=today().slice(0,7)+'-01';
- const row=(label,amount)=>`<tr><td>${esc(label)}</td><td class="num"><b>${money(amount)}</b></td></tr>`;
- box.innerHTML=`<div class="head"><div><h2>Lance — Total To Receive / Cash Held</h2><div class="mini">All recorded months through ${esc(x.asOf)}. Independent of search and selected report month.</div></div></div><div class="wrap"><table style="min-width:650px"><tbody>`+
- row('Profit share earned — all periods',x.profitEntitlement)+row('Less: profit already distributed / offset',-x.profitPaid)+row('Profit share still due (negative = prior overpayment)',x.profitRemaining)+row('Remaining original company payable to Lance',x.debtRemaining)+row('Mary Ann / expense advances',x.salaryAdvances)+row('Less: reimbursements already sent',-x.salaryPaid)+row('Expense reimbursement still due',x.salaryRemaining)+row('Total still owed before cash held',x.owed)+
- x.accounts.map(a=>row(a.account+' — client collections since audited reset (informational)',a.collections)+row(a.account+' — cash still held after transfers / offsets',a.balance)).join('')+
- (mapped?row('Less: total company cash still held by Lance',-x.held)+row('Remaining to send Lance after cash held',x.toSend)+(x.toReturn>.004?row('Excess company cash held / amount to return',x.toReturn):''):'<tr><td colspan="2"><b>Select Lance’s collection accounts below to calculate the remaining transfer.</b></td></tr>')+
- `</tbody></table></div><div class="notice">Salary schedule: PHP ${n(ownerPolicy.maryAnnMonthlyAmount).toLocaleString('en-PH')} on the first day of each month (Asia/Manila), starting ${esc(ownerPolicy.maryAnnStartPeriod||'—')}. This month’s posting date: ${esc(scheduledDate)}. ${window.__ownerSettlement.lastSalaryRun?.review?'Existing salary entry needs review; a duplicate was not created.':''} No BPI / company cash debit is created when the salary is posted.<br>Cash held follows the same audited opening balances, transfers, adjustments and recorded offsets as Finance. Collections already settled are not deducted twice. This is a calculation only; record a payout or offset to settle it. Mary Ann advances are company expenses with a reimbursement payable; cash leaves a company bank only when reimbursement is actually recorded.</div><div class="notice"><b>Partner - Balance</b> tracks all client money held by Lance, regardless of the bank used. Record client collections to this account; record remittances or payouts against the same account.</div>`;
+ const box=$('lancePosition');if(!box)return;const x=lancePosition();
+ const row=(label,amount,strong=false)=>`<tr><td>${strong?'<b>':''}${esc(label)}${strong?'</b>':''}</td><td class="num"><b>${money(amount)}</b></td></tr>`;
+ box.innerHTML=`<div class="head"><div><h2>Lance — Breakdown</h2><div class="mini">All recorded months · ${esc(x.asOf)}</div></div></div><div class="wrap"><table style="min-width:500px"><tbody>`+
+ row('Net profit still due',x.profitRemaining)+row('Remaining company payable',x.debtRemaining)+row('Total to receive',x.owed,true)+row('Less: Partner - Balance',x.held)+row('Remaining to send',x.toSend,true)+(x.toReturn>.004?row('Excess company cash held',x.toReturn):'')+'</tbody></table></div>';
 }
 function months(){const prior=selectedMonth,currentMonth=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'}).slice(0,7),actual=[...new Set([...quotes.filter(completed).map(monthOf),...expenses.map(expenseMonth)].filter(Boolean))].sort().reverse(),all=[...new Set([...actual,String(vehicleLiability.repaymentStartPeriod||'2026-11')].filter(Boolean))].sort().reverse(),defaultMonth=actual.find(m=>m<=currentMonth)||actual[0]||currentMonth;$('month').innerHTML=all.map(m=>`<option value="${esc(m)}">${esc(monthName(m))}${m>currentMonth?' · payable schedule':''}</option>`).join('')+'<option value="ALL">All Time · analysis only</option>';selectedMonth=prior&&(prior==='ALL'||actual.includes(prior))?prior:defaultMonth;$('month').value=selectedMonth}
 function openPayout(key){
   const r=RECIPIENTS.find(x=>x.key===key);if(!r||selectedMonth==='ALL')return;
   const target=(current.auditView?.targets||current.targets)[key]||0,paid=paidFor(key),remaining=Math.max(0,target-paid);if(remaining<.005)return;
   currentRecipient={...r,target,paid,remaining};
-  const isLancePayable=key==='payables',isVehicle=key==='vehicle_payable',isReimbursement=key==='lance_reimbursement';
-  $('payoutTitle').textContent=isReimbursement?'Reimburse Lance — Company Expenses':isVehicle?'Pay Company Vehicle':isLancePayable?'Apply 10% to Lance Payable':'Distribute to '+r.name;
+  const isLancePayable=key==='payables',isVehicle=key==='vehicle_payable';
+  $('payoutTitle').textContent=isVehicle?'Pay Company Vehicle':isLancePayable?'Apply 10% to Lance Payable':'Distribute to '+r.name;
   $('payoutSummary').textContent=`${monthName(selectedMonth)} · Target ${money(target)} · Already paid ${money(paid)} · Remaining ${money(remaining)}${isLancePayable?` · Lance payable balance: ${money(liabilityRemaining())}`:isVehicle?` · Vehicle payable balance: ${money(vehicleRemaining())}`:''}`;
   $('payDate').value=today();$('payAmount').value=remaining.toFixed(2);
   const accounts=[...new Set([...(settings.cashAccounts||['Cash on Hand']),...ledger.map(e=>e.account).filter(Boolean)])];$('payAccount').innerHTML=accounts.map(x=>`<option>${esc(x)}</option>`).join('');
@@ -159,9 +166,9 @@ async function confirmPayout(){
   if(currentRecipient.submission&&currentRecipient.submission.details!==details)return alert('The previous save is unconfirmed. Keep the same payment details and retry, or refresh to check Payout History before starting a different payment.');
   const b=$('payoutConfirm');b.disabled=true;b.textContent='Recording…';const submission=currentRecipient.submission||(currentRecipient.submission={createdAt:new Date().toISOString(),id:uid('pp'),ledgerId:uid('clpd'),details}),{createdAt,id,ledgerId}=submission,reference=$('payReference').value.trim(),remarks=$('payRemarks').value.trim();
   const isLancePayable=currentRecipient.key==='payables',isVehicle=currentRecipient.key==='vehicle_payable',isLiability=isLancePayable||isVehicle,liabilityKey=isLancePayable?'lance_founder_payable':isVehicle?'company_vehicle_payable':'',settlementMethod=(ownerPolicy.lanceAccounts||[]).includes(account)||account.startsWith('Partner -')?'partner_offset':'cash_transfer';
-  const basis=current.auditView||current,payout={id,period:selectedMonth,beneficiaryKey:currentRecipient.key,beneficiaryName:currentRecipient.name,amount,date,account,referenceNumber:reference,remarks,ledgerEntryId:ledgerId,createdAt,liabilityKey,liabilityRepayment:isLiability,settlementMethod,calculationSnapshot:{renceSalary:basis.renceSalary||0,renceGross:basis.renceGross??basis.targets.rence,grossProfit:basis.gross,expenses:basis.expenseTotal,profitAfterExpenses:basis.afterExpenses,xanderCommission:basis.xander,profitAfterXander:basis.afterXanderPool,vehiclePayable:basis.vehiclePayable,profitAfterVehicle:basis.distributable,targetAllocation:currentRecipient.target}};
-  const transactionType=currentRecipient.key==='lance_reimbursement'?'Owner Expense Reimbursement':isLancePayable?'Lance Payable Repayment':isVehicle?'Vehicle Payable Repayment':'Profit Distribution';
-  const source=currentRecipient.key==='lance_reimbursement'?'Lance — Company Expense Reimbursement':isLancePayable?'10% Profit Allocation — Lance Payable':isVehicle?'Fixed Monthly Allocation — Company Vehicle':'Profit Distribution — '+currentRecipient.name;
+  const basis=current.auditView||current,payout={id,period:selectedMonth,beneficiaryKey:currentRecipient.key,beneficiaryName:currentRecipient.name,amount,date,account,referenceNumber:reference,remarks,ledgerEntryId:ledgerId,createdAt,liabilityKey,liabilityRepayment:isLiability,settlementMethod,calculationSnapshot:{ownersPool:basis.ownersPool??basis.distributable*.8,ownerLancePct:Math.round(ownerSplit(selectedMonth).lance*100),ownerRencePct:Math.round(ownerSplit(selectedMonth).rence*100),marketingReserve:basis.marketingReserve??basis.targets.marketing,payableReserve:basis.payableReserve??basis.targets.payables,renceSalary:basis.renceSalary||0,renceGross:basis.renceGross??basis.targets.rence,grossProfit:basis.gross,expenses:basis.expenseTotal,profitAfterExpenses:basis.afterExpenses,xanderCommission:basis.xander,profitAfterXander:basis.afterXanderPool,vehiclePayable:basis.vehiclePayable,profitAfterVehicle:basis.distributable,targetAllocation:currentRecipient.target}};
+  const transactionType=isLancePayable?'Lance Payable Repayment':isVehicle?'Vehicle Payable Repayment':'Profit Distribution';
+  const source=isLancePayable?'10% Profit Allocation — Lance Payable':isVehicle?'Fixed Monthly Allocation — Company Vehicle':'Profit Distribution — '+currentRecipient.name;
   const ledger={id:ledgerId,date,time:nowTime(),transactionType,source,referenceNumber:reference,clientOrSupplier:currentRecipient.name,account,cashIn:0,cashOut:amount,remarks:remarks||`${monthName(selectedMonth)} payment`,createdAt,recordedBy:'',history:[],profitPayoutId:id,profitPeriod:selectedMonth,liabilityKey,settlementMethod};
   try{
     const {error}=await sb.from('ecohub_kv').upsert([{key:'profit_payout:'+id,value:payout},{key:'cashledger:'+ledgerId,value:ledger}],{onConflict:'key'});
@@ -196,7 +203,6 @@ async function load(){if(refreshingReport)return;refreshingReport=true;try{
   ownerSalary=(os.data||[]).map(x=>x.value).filter(Boolean);
   quotes=(q.data||[]).map(x=>x.value).filter(Boolean);expenses=(e.data||[]).map(x=>x.value).filter(Boolean);payouts=(p.data||[]).map(x=>x.value).filter(Boolean);settings=s.data?.value||{};liability={...DEFAULT_LANCE_LIABILITY,...(li.data?.value||{})};vehicleLiability={...DEFAULT_VEHICLE_LIABILITY,...(vi.data?.value||{})};
   ownerPolicy=po.data?.value||{};ledger=ld;
-  if(await window.__ownerSettlement.ensureExpenses(sb))expenses=await window.__ownerSettlement.readRows(sb,'expense:');
   months();render();$('status').textContent='Updated '+new Date().toLocaleString('en-PH')+' · '+quotes.filter(completed).length+' completed transactions · '+expenses.filter(x=>n(x.amount)>0).length+' company expenses'+' · Lance payable '+money(liabilityRemaining())
 }catch(e){console.error(e);$('status').textContent='Could not load distribution data: '+(e.message||e)}finally{refreshingReport=false;}}
 function exportCsv(){const d=current||periodData(),data=[['TYPE','DATE','REFERENCE','CLIENT / DESCRIPTION','SALESPERSON / CATEGORY','NET SALES','COGS','GROSS PROFIT','LINKED EXPENSE','ADJUSTED PROFIT','XANDER 25%','AFTER XANDER'],...d.models.map(x=>['TRANSACTION',completedDate(x.q),x.q.number||'',client(x.q),salesperson(x.q),x.t.net,x.t.cogs,x.t.profit,x.allocatedExpense,x.adjusted,x.commission,x.afterXander]),...d.expenses.map(x=>['EXPENSE',expenseDate(x),relatedQuoteLabel(x),x.description||x.payee||'',(x.category||'')+' · '+(expenseScope(x)==='transaction_related'?'Related':'General Company'),0,0,0,x.amount,0,0,0])],csv=data.map(row=>row.map(v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"').join(',')).join('\n'),blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');a.href=globalThis.URL.createObjectURL(blob);a.download='EcoHub-Profit-Distribution-'+selectedMonth+'.csv';a.click();setTimeout(()=>globalThis.URL.revokeObjectURL(a.href),500)}
