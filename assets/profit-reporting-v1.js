@@ -18,6 +18,19 @@ function salesRows(quotations,totalsFn,paymentFn){
  items.forEach((it,i)=>{const last=i===items.length-1,net=last?netLeft:n(t.net)*(netSum?weights[i]/netSum:1/items.length),cogs=last?costLeft:n(t.cogs)*(costSum?costs[i]/costSum:1/items.length),profit=last?profitLeft:net-cogs;netLeft-=net;costLeft-=cogs;profitLeft-=profit;const discount=n(it.discount);rows.push({quotationNo:q.number,date:recognitionDate(q),quotationDate:q.date,customer:q.customer,company:q.company,salesperson:q.salesperson,product:it.name||it.description,category:it.category||'',qty:n(it.qty),price:n(it.price),gross:net+discount,discount,net,cost:n(it.cost),cogs,grossProfit:profit,orderStatus:q.orderStatus,quotationStatus:q.quotationStatus});});
  }return rows.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
 }
+function audit(q,month,totalsFn,paymentFn,options={}){
+ const start=String(options.startPeriod||'2026-12')+'-01',asOf=options.asOf||new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'});
+ const cutoff=month?new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).toISOString().slice(0,10):asOf,end=cutoff<asOf?cutoff:asOf;
+ const none={weight:0,currentWeight:0,paidPct:0,date:'',events:[]};if(!q)return none;const live=totalsFn(q);
+ if(['cancelled','declined','rejected','expired'].includes(String(q.quotationStatus||'').trim().toLowerCase())||String(q.orderStatus||'').trim().toLowerCase()==='cancelled'||n(live.grand)<=0)return none;
+ const legacyDate=recognitionDate(q),legacy=recognized(q,totalsFn,paymentFn)&&(legacyDate<start||historical(q));
+ if(legacy){const events=legacyDate<=end?[{date:legacyDate,weight:1}]:[];return{weight:events.filter(e=>!month||e.date.slice(0,7)===month).reduce((s,e)=>s+e.weight,0),currentWeight:events.length?1:0,paidPct:events.length?100:0,date:legacyDate,events};}
+ const receipts=payments(q).map(p=>({amount:n(p.amount),date:iso(p.financialReportingDate||p.date||p.createdAt)})).filter(p=>/^\d{4}-\d{2}-\d{2}$/.test(p.date)&&p.date<=end).sort((a,b)=>a.date.localeCompare(b.date));
+ const events=[];let paid=0,weight=0;
+ for(const receipt of receipts){paid+=receipt.amount;const next=paid*100+.00001>=n(live.grand)*80?1:paid>0?.5:0;if(next>weight){events.push({date:receipt.date<start?start:receipt.date,weight:next-weight});weight=next;}}
+ const selected=events.filter(e=>!month||e.date.slice(0,7)===month);
+ return{weight:selected.reduce((s,e)=>s+e.weight,0),currentWeight:weight,paidPct:Math.min(100,paid/n(live.grand)*100),date:selected.at(-1)?.date||'',events};
+}
 function patch(html){
  function replace(a,b){if(!html.includes(a))throw Error('Profit reporting integration target missing');html=html.replace(a,b);}
  replace("  function isRevenueRecognized(q){\n    return !!q && q.orderStatus==='Completed';\n  }", "  function isRevenueRecognized(q){return window.__profitReporting.recognized(q,quotationTotals,quotationPaymentInfo);}");
@@ -31,5 +44,5 @@ function patch(html){
  replace('New quotation counts use the quotation date. Sales, COGS, and realized profit appear only after Order Status becomes Completed and are grouped by completion month. Open-order profit stays under Receivable Profit until completion.', 'Dashboard and Sales Records use the same recognized sales: Delivered/Completed and fully paid. Reporting uses the later of fulfillment or final payment, with audited historical dates preserved. Net profit = gross profit less operating expenses for the selected month.');
  return html;
 }
-window.__profitReporting={recognized,recognitionDate,fulfilled,fulfilledDate,totals,expenses,salesRows,patch};
+window.__profitReporting={audit,recognized,recognitionDate,fulfilled,fulfilledDate,totals,expenses,salesRows,patch};
 })();
