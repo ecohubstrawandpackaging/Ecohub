@@ -33,8 +33,8 @@ function accountPosition(ledger,settings,accounts,end=today()){
   return{account,balance,collections};
  });
 }
-function position({profitTargets,payouts,expenses,ledger,settings,policy,debtRemaining,end=today()}){
- const paid=key=>payouts.filter(p=>p.beneficiaryKey===key&&String(p.date||'')<=end).reduce((s,p)=>s+N(p.amount),0);
+function position({profitTargets,payouts,expenses,ledger,settings,policy,debtRemaining,period='',end=today()}){
+ const paid=key=>payouts.filter(p=>p.beneficiaryKey===key&&(!period||p.period===period)&&String(p.date||'')<=end).reduce((s,p)=>s+N(p.amount),0);
  const profitEntitlement=profitTargets.reduce((s,x)=>s+N(x.target),0),profitPaid=paid('lance'),profitRemaining=profitEntitlement-profitPaid;
  const accounts=accountPosition(ledger,settings,policy.lanceAccounts||['Partner - Balance'],end),held=accounts.reduce((s,x)=>s+x.balance,0),owed=profitRemaining+N(debtRemaining),net=owed-held;
  return{profitEntitlement,profitPaid,profitRemaining,debtRemaining:N(debtRemaining),accounts,held,owed,net,toSend:Math.max(0,net),toReturn:Math.max(0,-net),asOf:end};
