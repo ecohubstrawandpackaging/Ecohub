@@ -23,14 +23,15 @@ function orderStatus(q){return String(q&&q.orderStatus||'').trim().toLowerCase()
 function positivePayments(q){return(q&&q.payments||[]).filter(p=>n(p&&p.amount)>0)}
 function paymentDate(p){return String(p&&p.financialReportingDate||p&&p.date||p&&p.createdAt||'').slice(0,10)}
 function historicalSettled(q){return !!(q&&q.historicalSettled)&&n(q&&q.historicalSettlementAmount)>0&&!!String(q&&q.historicalSettlementDate||'').slice(0,10)}
-function fulfillment(q){return ['completed','delivered'].includes(orderStatus(q))}
-function paymentTotals(q){let subtotal=0,discount=0,vat=0;for(const it of(q.items||[])){subtotal+=n(it.qty)*n(it.price);discount+=n(it.discount)}const net=Math.max(0,subtotal-discount);if(q.vatEnabled)vat=net*n(q.vatRate)/100;const grand=net+vat,paid=Math.max(positivePayments(q).reduce((sum,p)=>sum+n(p.amount),0),historicalSettled(q)?n(q.historicalSettlementAmount):0);return{grand,paid,balance:Math.max(0,grand-paid)}}
-function completed(q){const t=paymentTotals(q);return fulfillment(q)&&t.grand>0&&(positivePayments(q).length>0||historicalSettled(q))&&t.balance<=.004}
-function finalPaymentDate(q){const dates=positivePayments(q).map(paymentDate).concat(historicalSettled(q)?[String(q.historicalSettlementDate).slice(0,10)]:[]).filter(Boolean).sort();return dates.length?dates[dates.length-1]:''}
-function fulfillmentDate(q){return orderStatus(q)==='completed'?String(q&&q.completedDate||q&&q.completedAt||q&&q.deliveredDate||'').slice(0,10):String(q&&q.deliveredDate||'').slice(0,10)}
-function completedDate(q){const locked=String(q&&q.financialRecognitionDate||'').slice(0,10);if(locked)return locked;const dates=[fulfillmentDate(q),finalPaymentDate(q)].filter(Boolean).sort();return dates.length?dates[dates.length-1]:String(q&&q.date||q&&q.createdAt||'').slice(0,10)}
+const shared=window.__profitReporting;
+if(!shared)throw Error('Shared profit reporting rules did not load. Refresh this page.');
+function rawTotals(q){let subtotal=0,discount=0,cogs=0;for(const it of(q.items||[])){const qty=n(it.qty);subtotal+=qty*n(it.price);discount+=n(it.discount);cogs+=qty*n(it.cost)}const net=Math.max(0,subtotal-discount),vat=q.vatEnabled?net*n(q.vatRate)/100:0;return{subtotal,discountTotal:discount,net,cogs,grossProfit:net-cogs,grand:net+vat};}
+function fulfillment(q){return shared.fulfilled(q)}
+function paymentTotals(q){const t=rawTotals(q),paid=Math.max(positivePayments(q).reduce((sum,p)=>sum+n(p.amount),0),historicalSettled(q)?n(q.historicalSettlementAmount):0);return{grand:t.grand,paid,balance:Math.max(0,t.grand-paid),remainingBalance:Math.max(0,t.grand-paid)}}
+function completed(q){return shared.recognized(q,rawTotals,paymentTotals)}
+function completedDate(q){return shared.recognitionDate(q)}
 function monthOf(q){return completedDate(q).slice(0,7)}
-function totals(q){let subtotal=0,discount=0,cogs=0;for(const it of(q.items||[])){const qty=n(it.qty);subtotal+=qty*n(it.price);discount+=n(it.discount);cogs+=qty*n(it.cost)}const net=Math.max(0,subtotal-discount),p=q&&q.profitSummary||{},snap=fulfillment(q)&&Number.isFinite(Number(p.netSales))&&Number.isFinite(Number(p.cogs));if(snap){const historicalNet=Number(p.netSales),historicalCogs=Number(p.cogs);return{net:historicalNet,cogs:historicalCogs,profit:Number.isFinite(Number(p.grossProfit))?Number(p.grossProfit):historicalNet-historicalCogs}}return{net,cogs,profit:net-cogs}}
+function totals(q){const t=shared.totals(q,rawTotals);return{net:t.net,cogs:t.cogs,profit:t.grossProfit}}
 function expenseDate(x){return String(x.date||x.createdAt||'').slice(0,10)}
 function expenseMonth(x){return expenseDate(x).slice(0,7)}
 function today(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
@@ -51,7 +52,7 @@ function renceSalaryFor(period){
   }
   if(period<'2026-11')return 0;
   const recorded=ownerSalary.filter(x=>expenseMonth(x)===period).reduce((sum,x)=>sum+n(x.amount),0);
-  return Math.max(recorded,period==='2026-11'?4500:6000);
+  return Math.max(recorded,period==='2026-11'?4500:7500);
 }
 function periodData(){
   const needle=$('search').value.trim().toLowerCase();
@@ -60,7 +61,7 @@ function periodData(){
   const base=qrows.map(q=>({q,t:totals(q),isXander:salesperson(q).toLowerCase()==='xander'}));
   const relatedByQuote=new Map(),knownKeys=new Set(base.flatMap(x=>[quoteKey(x.q),String(x.q.number||'').trim()].filter(Boolean)));
   erows.forEach(x=>{const key=expenseQuoteKey(x);if(key)relatedByQuote.set(key,(relatedByQuote.get(key)||0)+n(x.amount))});
-  const gross=base.reduce((s,x)=>s+x.t.profit,0),expenseTotal=erows.reduce((s,x)=>s+n(x.amount),0);
+  const gross=base.reduce((s,x)=>s+x.t.profit,0),expenseTotal=shared.expenses(expenses,selectedMonth==='ALL'?'':selectedMonth);
   const models=base.map(x=>{const idKey=quoteKey(x.q),numberKey=String(x.q.number||'').trim(),linkedExpense=(relatedByQuote.get(idKey)||0)+(numberKey&&numberKey!==idKey?(relatedByQuote.get(numberKey)||0):0),adjusted=x.t.profit-linkedExpense,commission=x.isXander?Math.max(0,adjusted)*.25:0;return{...x,allocatedExpense:linkedExpense,adjusted,commission,afterXander:adjusted-commission}});
   const unassignedRelated=erows.filter(x=>expenseScope(x)==='transaction_related'&&!knownKeys.has(expenseQuoteKey(x))).reduce((s,x)=>s+n(x.amount),0);
   const afterExpenses=gross-expenseTotal,xander=models.reduce((s,x)=>s+x.commission,0),afterXanderPool=Math.max(0,afterExpenses-xander),vehiclePayable=vehicleMonthlyTarget(selectedMonth),distributable=Math.max(0,afterXanderPool-vehiclePayable);
@@ -162,13 +163,13 @@ let refreshingReport=false,reportRefreshTimer;
 async function load(){if(refreshingReport)return;refreshingReport=true;try{
   $('status').textContent='Refreshing completed transactions, expenses, payouts and Finance accounts…';
   const [q,e,p,s,li,vi,os]=await Promise.all([
-    sb.from('ecohub_kv').select('key,value').like('key','quotation:%'),
-    sb.from('ecohub_kv').select('key,value').like('key','expense:%'),
-    sb.from('ecohub_kv').select('key,value').like('key','profit_payout:%'),
+    window.__ecohubProfitFinanceSync.readPrefix(sb,'quotation:').then(rows=>({data:rows.map(value=>({value}))})),
+    window.__ecohubProfitFinanceSync.readPrefix(sb,'expense:').then(rows=>({data:rows.map(value=>({value}))})),
+    window.__ecohubProfitFinanceSync.readPrefix(sb,'profit_payout:').then(rows=>({data:rows.map(value=>({value}))})),
     sb.from('ecohub_kv').select('key,value').eq('key','settings:main').maybeSingle(),
     sb.from('ecohub_kv').select('key,value').eq('key','liability:lance_founder_payable').maybeSingle(),
     sb.from('ecohub_kv').select('key,value').eq('key','liability:company_vehicle_payable').maybeSingle(),
-    sb.from('ecohub_kv').select('key,value').like('key','owner_salary:%')
+    window.__ecohubProfitFinanceSync.readPrefix(sb,'owner_salary:').then(rows=>({data:rows.map(value=>({value}))}))
   ]);
   for(const x of[q,e,p,s,li,vi,os])if(x.error)throw x.error;
   ownerSalary=(os.data||[]).map(x=>x.value).filter(Boolean);
@@ -189,7 +190,9 @@ function queueReportRefresh(){
   },350);
 }
 window.addEventListener('focus',queueReportRefresh);
+window.addEventListener('storage',event=>{if(event.key==='ecohub:finance-changed:v1')queueReportRefresh();});
+window.addEventListener('ecohub-finance-changed',queueReportRefresh);
+setInterval(queueReportRefresh,15000);
 document.addEventListener('visibilitychange',queueReportRefresh);
 bootstrap();
 })();
-
