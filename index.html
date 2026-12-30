@@ -12,7 +12,7 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
 <div id="ecohub-loader"><div class="spin"></div><b>Loading EcoHub…</b><br><small>Connecting to the business system.</small></div>
 <script>
 (async()=>{
-    const BUILD='20261230-profit-synchronized';
+    const BUILD='20261230-lance-monthend';
   const box=document.getElementById('ecohub-loader');
   try{
     const paths=['assets/ecohub-v7-p01.txt', 'assets/ecohub-v7-p02.txt', 'assets/ecohub-v7-p03.txt', 'assets/ecohub-v7-p04.txt', 'assets/ecohub-v7-p05.txt', 'assets/ecohub-v7-p06.txt', 'assets/ecohub-v7-p07.txt', 'assets/ecohub-v7-p08.txt', 'assets/ecohub-v7-p09.txt'];
@@ -35,6 +35,7 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
     html=html.replace("                  <td>${escapeHtml(q.date||'')}</td>\n                  <td>${escapeHtml(q.company||q.customer||'\u2014')}</td>","                  <td>${escapeHtml(q.date||'')}</td>\n                  <td>${q.orderStatus==='Completed' ? escapeHtml(q.completedDate||q.date||'\u2014') : '\u2014'}</td>\n                  <td>${escapeHtml(q.company||q.customer||'\u2014')}</td>");
     html=html.replace("<td colspan=\"8\"><div class=\"empty-state\">No quotations for this month","<td colspan=\"9\"><div class=\"empty-state\">No quotations for this month");
 
+    await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='assets/owner-settlement-v1.js?v='+BUILD;s.onload=resolve;s.onerror=()=>reject(Error('Could not load owner settlement rules'));document.head.appendChild(s);});
     await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='assets/profit-reporting-v1.js?v='+BUILD;s.onload=resolve;s.onerror=()=>reject(Error('Could not load profit reporting rules'));document.head.appendChild(s);});
     await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='assets/quotation-discounts-v1.js?v='+BUILD;s.onload=resolve;s.onerror=()=>reject(Error('Could not load quotation discount tools'));document.head.appendChild(s);});
     html=window.__quotationDiscounts.patch(html);
@@ -43,6 +44,7 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
     await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='assets/client-identity-v1.js?v='+BUILD;s.onload=resolve;s.onerror=()=>reject(Error('Could not load client history tools'));document.head.appendChild(s);});
     html=window.__clientIdentity.patch(html);
     html=window.__profitReporting.patch(html);
+    html=html.replace("    state.expenses.sort((a,b)=> (b.date||'').localeCompare(a.date||''));","    await window.__ownerSettlement.syncExpenses(supabaseClient,state);\n    state.expenses.sort((a,b)=> (b.date||'').localeCompare(a.date||''));");
     const coreFix=`<script>(function(){'use strict';
       const BUILD='${BUILD}';
       function money(v){return '₱'+(Number(v)||0).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});}
@@ -128,14 +130,14 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
         addNav('restock-intelligence-nav','Restock Intelligence','📉','restock-dashboard.html','.nav-item[data-view="inventory"]');
         addNav('client-production-control-nav','Client & Production','🧭','client-production-control.html','#restock-intelligence-nav');
         addNav('supplier-control-center-nav','Supplier Control Center','🏭','supplier-control-center.html','.nav-item[data-view="payables"]');
-        addNav('profit-distribution-nav','Profit Distribution','📊','profit-distribution.html?v=20261230-profit-synchronized','.nav-item[data-view="sales"]');
+        addNav('profit-distribution-nav','Profit Distribution','📊','profit-distribution.html?v=20261230-lance-monthend','.nav-item[data-view="sales"]');
 
         // Always-visible mobile/iPad shortcuts.
         if(!document.getElementById('ecohub-mobile-tools')){
           const wrap=document.createElement('div');wrap.id='ecohub-mobile-tools';wrap.style.cssText='position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:99999;display:flex;flex-direction:column;gap:8px;align-items:flex-end;font-family:system-ui,-apple-system,sans-serif';
           wrap.innerHTML='<button id="ecohub-profitdist-float" style="border:0;border-radius:999px;padding:11px 14px;background:#173b2b;color:white;font-weight:800;box-shadow:0 6px 22px #0003">📊 Profit Distribution</button><button id="ecohub-clientprod-float" style="border:1px solid #173b2b;border-radius:999px;padding:10px 13px;background:white;color:#173b2b;font-weight:800;box-shadow:0 6px 22px #0002">🧭 Client & Production</button><button id="ecohub-restock-float" style="border:1px solid #173b2b;border-radius:999px;padding:10px 13px;background:white;color:#173b2b;font-weight:800;box-shadow:0 6px 22px #0002">📉 Restock</button>';
           document.body.appendChild(wrap);
-          wrap.querySelector('#ecohub-profitdist-float').onclick=()=>window.location.href='profit-distribution.html?v=20261230-profit-synchronized';
+          wrap.querySelector('#ecohub-profitdist-float').onclick=()=>window.location.href='profit-distribution.html?v=20261230-lance-monthend';
           wrap.querySelector('#ecohub-clientprod-float').onclick=()=>window.location.href='client-production-control.html';
           wrap.querySelector('#ecohub-restock-float').onclick=()=>window.location.href='restock-dashboard.html';
         }
@@ -154,6 +156,7 @@ html,body{margin:0;min-height:100%;font-family:system-ui,-apple-system,BlinkMacS
     html += '<script src="assets/profit-finance-sync-v1.js?v='+BUILD+'"><\/script>';
     html += '<script src="assets/cupstock-bulk-v1.js?v='+BUILD+'"><\/script>';
     html += '<script src="assets/cupstock-print-clients-v1.js?v='+BUILD+'"><\/script>';
+    html += '<script>window.__ownerSettlement.mount();<\/script>';
     document.open();document.write(html);document.close();
   }catch(err){console.error(err);box.innerHTML=`<b>EcoHub failed to load.</b><br><small>${String(err.message||err)}</small>`;}
 })();
